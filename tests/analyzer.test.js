@@ -92,3 +92,14 @@ test('实时草稿按段流式输出，提示终版修订并带出与视频结�
   assert.match(finalPrompt, /严格修订/)
   assert.equal(final.sections[0].extensions.length, 1)
 })
+
+test('较长讲解的分段抽取留有足够输出空间，避免 JSON 被截断', async () => {
+  const analyzer = new LlmAnalyzer({}, resolveConfig({ dataDir: 'data', libraryDir: '课程库' }))
+  let maxTokens = 0
+  analyzer.complete = async ({ maxTokens: budget }) => {
+    maxTokens = budget
+    return '{"topics":[]}'
+  }
+  await analyzer.extractChunks([[{ id: 'T1', kind: 'transcript', text: '这一段讲行列式的定义。', timeMs: 1000 }]])
+  assert.equal(maxTokens, 4096)
+})
