@@ -1,0 +1,50 @@
+{
+  "name": "coursetrace",
+  "version": "0.2.0",
+  "description": "CourseTrace：独立运行的 B 站课程助手，含实时轮询/总结控制台、模型 API 设置、按学科生成有证据的 Word 笔记和可选 DSH 会话交付。",
+  "type": "module",
+  "main": "lib/index.js",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dingqiheng-6356/Course-Trace.git"
+  },
+  "homepage": "https://github.com/dingqiheng-6356/Course-Trace#readme",
+  "bugs": {
+    "url": "https://github.com/dingqiheng-6356/Course-Trace/issues"
+  },
+  "keywords": [
+    "bilibili",
+    "course-notes",
+    "study-assistant",
+    "local-first",
+    "windows",
+    "llm"
+  ],
+  "files": [
+    "lib",
+    "bin",
+    "public",
+    "assets",
+    "docs",
+    "scripts",
+    "launch.ps1",
+    "cordis.patch.yml",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "SECURITY.md",
+    "requirements.txt"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0",
+    "dsh": ">=0.3.0-rc.5"
+  }
+}

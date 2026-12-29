@@ -1,0 +1,1056 @@
+import { chooseSummaryTarget } from './summary-select.js'
+
+const $ = (selector) => document.querySelector(selector)
+const STAGES = [
+  ['fetching', '读取视频资料'],
+  ['transcribing', '识别课程讲解'],
+  ['evidence', '整理证据'],
+  ['summarizing', '生成知识总结'],
+  ['validating', '校验证据引用'],
+  ['rendering', '生成 Word 文档'],
+  ['completed', '完成'],
+]
+
+let appState = null
+let note = null
+let noteRequestId = 0
+let selectedVideoId = null
+let subjectFilter = 'all'
+let intervalDirty = false
+let pollBusy = false
+let connected = false
+let stoppedManually = false
+let eventsSource = null
+let reconnectTimer = null
+let reconnectAttempts = 0
+let lastStateContactAt = 0
+let lastStreamContactAt = 0
+let lastStreamAttemptAt = 0
+let lastSyncAttemptAt = 0
+let stateRequest = null
+let stateStale = false
+let liveDraft = null
+let liveRenderSignature = ''
+let toastTimer = null
+let elapsedStart = null
+let hashHandled = false
+const openSections = new Map()
+let renderedNote = null
+let renderedNoteSignature = ''
+let pendingDeleteId = null
+let deleteBusy = false
+// 页面不把 SSE 当作唯一真相来源：一条连接可能被休眠、后台节流或半开 TCP 悄悄卡住。
+// 正常情况下 SSE 仍是即时的；超过这个时间没有任何状态/心跳，就用普通 HTTP 补拉。
+const STATE_STALE_MS = 10000
+
+function closeEvents() {
+  if (!eventsSource) return
+  eventsSource.onopen = null
+  eventsSource.onerror = null
+  eventsSource.close()
+  eventsSource = null
+}
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== '') node.textContent = text
+  return node
+}
+
+function formatClock(ms) {
+  if (!Number.isFinite(ms)) return '—'
+  return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function shortDate(ms) {
+  if (!Number.isFinite(ms)) return ''
+  return new Date(ms).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
+
+function toast(message, error = false) {
+  const node = $('#toast')
+  node.textContent = message
+  node.classList.toggle('is-error', error)
+  node.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { node.hidden = true }, 3600)
+}
+
+async function api(path, { method = 'GET', body, timeoutMs = 0 } = {}) {
+  const headers = { 'X-CourseTrace': '1' }
+  const options = { method, headers, cache: 'no-store' }
+  if (body !== undefined) { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(body) }
+  let timer = null
+  if (timeoutMs) {
+    const controller = new AbortController()
+    options.signal = controller.signal
+    timer = setTimeout(() => controller.abort(), timeoutMs)
+  }
+  let response
+  try {
+    response = await fetch(path, options)
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('本地服务响应超时')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+  let data = {}
+  try { data = await response.json() } catch { /* give a useful generic error */ }
+  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`)
+  return data
+}
+
+function refreshState() {
+  if (stoppedManually) return Promise.resolve()
+  if (stateRequest) return stateRequest
+  lastSyncAttemptAt = Date.now()
+  stateRequest = (async () => {
+    let next
+    try {
+      next = await api('/api/state', { timeoutMs: 6000 })
+    } catch {
+      markDisconnected()
+      stateRequest = null
+      return
+    }
+    try {
+      acceptState(next)
+    } catch (error) {
+      console.error('CourseTrace 状态渲染失败', error)
+      toast('页面刷新遇到问题，正在自动重试', true)
+    } finally {
+      stateRequest = null
+    }
+  })()
+  return stateRequest
+}
+
+function acceptState(next) {
+  if (!next || typeof next !== 'object') return false
+  const nextRevision = Number(next.stateRevision)
+  const previousRevision = Number(appState?.stateRevision)
+  // HTTP 补拉与 SSE 可能同时返回，丢弃先发后至的旧快照。
+  if (Number.isFinite(nextRevision) && Number.isFinite(previousRevision) && nextRevision < previousRevision) return false
+  const before = appState?.jobs?.[0]
+  const after = next.jobs?.[0]
+  const previousCurrent = appState?.observer?.current || {}
+  if (after?.state === 'processing' && (before?.videoId !== after.videoId || before?.state !== 'processing')) selectedVideoId = null
+  appState = next
+  // 开始看另一个已识别过的视频时，让知识总结跟随当前视频，而不是留在上一篇笔记。
+  const nextCurrent = next.observer?.current || {}
+  const currentCourseChanged = nextCurrent.matched && nextCurrent.title && (!previousCurrent.matched || nextCurrent.title !== previousCurrent.title || (nextCurrent.videoId || null) !== (previousCurrent.videoId || null))
+  if (currentCourseChanged) selectedVideoId = null
+  if (next.live) acceptLive(next.live)
+  else if (liveDraft && next.progress?.videoId !== liveDraft.videoId) liveDraft = null
+  connected = true
+  stateStale = false
+  lastStateContactAt = Date.now()
+  $('#disconnected').hidden = true
+  render()
+  return true
+}
+
+function showDisconnected() {
+  $('#disconnected').hidden = Boolean(appState && connected)
+  if (!appState) {
+    connected = false
+    $('#connectionLabel').textContent = '本地服务未连接'
+    $('#connection').className = 'connection is-disconnected'
+  } else if (!connected) {
+    $('#disconnected strong').textContent = '本地后台服务暂时断开'
+    $('#disconnected p').textContent = '正在自动重试连接；服务恢复后本页会继续刷新，无需手动刷新。'
+    renderConnection()
+  }
+}
+
+function markDisconnected() {
+  connected = false
+  stateStale = true
+  showDisconnected()
+  updateCountdown()
+}
+
+function scheduleStreamReconnect() {
+  if (stoppedManually || reconnectTimer) return
+  const delay = Math.min(8000, 500 * (2 ** Math.min(reconnectAttempts, 4)))
+  reconnectAttempts += 1
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null
+    connect()
+  }, delay)
+}
+
+function connect() {
+  if (stoppedManually) return
+  clearTimeout(reconnectTimer)
+  reconnectTimer = null
+  closeEvents()
+  lastStreamAttemptAt = Date.now()
+  const source = new EventSource('/api/events')
+  eventsSource = source
+  source.addEventListener('state', (event) => {
+    if (eventsSource !== source) return
+    lastStreamContactAt = Date.now()
+    reconnectAttempts = 0
+    let next
+    try { next = JSON.parse(event.data) } catch { return }
+    acceptState(next)
+  })
+  source.addEventListener('heartbeat', () => {
+    if (eventsSource !== source) return
+    lastStreamContactAt = Date.now()
+    reconnectAttempts = 0
+    // 心跳只说明连接仍在。若状态已经有一段时间没变新，立即用 HTTP 补拉一次，
+    // 不把“连接未报错”误当成“界面状态是最新的”。
+    if (!connected || stateStale || Date.now() - lastStateContactAt >= STATE_STALE_MS) refreshState()
+  })
+  source.addEventListener('live', (event) => {
+    if (eventsSource !== source) return
+    lastStreamContactAt = Date.now()
+    reconnectAttempts = 0
+    let next
+    try { next = JSON.parse(event.data) } catch { return }
+    if (acceptLive(next) && appState?.progress?.videoId === next.videoId) {
+      // 草稿只存在于“当前正在整理”的进度视图；已完成的笔记始终显示校验后的终版。
+      if (!$('#summaryProgress').hidden) renderLiveDraft(next.videoId)
+    }
+  })
+  source.onopen = () => {
+    if (eventsSource !== source) return
+    lastStreamContactAt = Date.now()
+    refreshState()
+  }
+  source.onerror = () => {
+    if (eventsSource !== source) return
+    // 不把恢复完全交给浏览器的自动重连：半开连接可能永远不报 error，
+    // 报错后的重连也可能停住。这里明确关闭并持续按退避重试。
+    closeEvents()
+    scheduleStreamReconnect()
+    refreshState()
+  }
+}
+
+function monitorConnection() {
+  if (stoppedManually) return
+  const at = Date.now()
+  if (!appState) {
+    if (!stateRequest && at - lastSyncAttemptAt >= 2000) refreshState()
+    if (!eventsSource && !reconnectTimer) connect()
+    return
+  }
+  const observer = appState.observer || {}
+  if (at - lastStateContactAt >= STATE_STALE_MS) {
+    if (!stateStale) {
+      stateStale = true
+      renderConnection()
+    }
+    if (!stateRequest && at - lastSyncAttemptAt >= 1500) refreshState()
+  }
+  // SSE 可能悄悄不再送消息（休眠/网络切换）。HTTP 能补到状态，但为了恢复
+  // 实时推送，仍定期换一条新连接；普通浏览器报错后的自动重连也由这里兜底。
+  // 记住最近一次“开始连接”的时间：如果服务端正忙，连接可能还在建立中，
+  // 不能把尚未 onopen 的连接误判为半开连接而反复新建（会形成连接风暴）。
+  const streamIdleMs = at - Math.max(lastStreamContactAt, lastStreamAttemptAt)
+  if (eventsSource && streamIdleMs >= STATE_STALE_MS) {
+    connect()
+  } else if (!eventsSource && !reconnectTimer) {
+    scheduleStreamReconnect()
+  }
+  // 倒计时到点时，不等下一次 SSE/心跳，马上取一次新状态。
+  const due = Number.isFinite(observer.nextPollAt) && at >= observer.nextPollAt
+  if (due && !stateRequest && at - lastSyncAttemptAt >= 1500) refreshState()
+}
+
+function resumeSync() {
+  if (stoppedManually || document.visibilityState === 'hidden') return
+  refreshState()
+  if (!eventsSource && !reconnectTimer) connect()
+  else if (eventsSource && Date.now() - Math.max(lastStreamContactAt, lastStreamAttemptAt) >= STATE_STALE_MS) {
+    connect()
+  }
+}
+
+function renderConnection() {
+  const label = $('#connectionLabel')
+  const wrap = $('#connection')
+  if (stoppedManually) {
+    wrap.className = 'connection is-disconnected'
+    label.textContent = '后台服务已退出'
+  } else if (!appState || !connected) {
+    wrap.className = 'connection is-disconnected'
+    label.textContent = appState ? '后台服务已断开' : '正在连接本地服务'
+    if (!appState) wrap.className = 'connection is-connecting'
+  } else if (!appState.settings.enabled) {
+    wrap.className = 'connection is-connected'
+    label.textContent = '已连接 · 自动识别暂停'
+  } else if (stateStale) {
+    wrap.className = 'connection is-connected'
+    label.textContent = '正在自动同步…'
+  } else {
+    wrap.className = 'connection is-connected'
+    label.textContent = '本地服务已连接'
+  }
+}
+
+function latestRelevantJob() {
+  if (!appState?.jobs?.length) return null
+  return appState.jobs[0]
+}
+
+function render() {
+  if (!appState) return
+  renderConnection()
+  renderTopControls()
+  renderPolling()
+  renderSummary()
+  renderLibrary()
+  updateElapsed()
+  updateCountdown()
+  if (!hashHandled && location.hash === '#settings') {
+    hashHandled = true
+    openSettings()
+  }
+}
+
+function renderTopControls() {
+  const toggle = $('#enabledToggle')
+  toggle.checked = Boolean(appState.settings.enabled)
+  toggle.disabled = !connected
+  $('#settingsButton').disabled = !connected && !appState
+  const providerReady = appState.provider?.ready
+  const showBanner = connected && appState.provider && !providerReady
+  $('#setupBanner').hidden = !showBanner
+}
+
+function renderPolling() {
+  const observer = appState.observer
+  const enabled = appState.settings.enabled
+  const job = latestRelevantJob()
+  let badgeText = '运行中'
+  let badgeClass = 'badge'
+  if (!enabled) { badgeText = '已暂停'; badgeClass = 'badge neutral' }
+  else if (!appState.provider?.ready) { badgeText = '等待模型'; badgeClass = 'badge is-warn' }
+  else if (job && job.state === 'processing') { badgeText = '正在总结'; badgeClass = 'badge is-busy' }
+  else if (observer.polling) { badgeText = '正在轮询'; badgeClass = 'badge is-busy' }
+  else if (observer.lastResult?.kind === 'poll_error') { badgeText = '读取失败'; badgeClass = 'badge is-error' }
+  $('#pollBadge').className = badgeClass
+  $('#pollBadgeText').textContent = badgeText
+
+  const current = observer.current || {}
+  const obsCard = $('#observationCard')
+  const stable = $('#stableBox')
+  if (!enabled) {
+    $('#observationKind').textContent = '自动识别已暂停'
+    $('#observationTitle').textContent = '打开总开关后继续观察'
+    $('#observationUrl').textContent = '暂停期间不会发起新轮询；已经开始的文档会安全完成。'
+    stable.hidden = true
+    obsCard.classList.remove('is-matched')
+  } else if (current.matched && current.title) {
+    $('#observationKind').textContent = current.bvid
+      ? '已识别 B 站视频 · 地址命中'
+      : current.source === 'bilibili-client-title' ? '已识别 B 站视频 · 客户端窗口' : '已识别 B 站视频 · 标题候选'
+    $('#observationTitle').textContent = current.title
+    $('#observationUrl').textContent = current.url || `BV ${current.bvid || ''}${current.page ? ` · 分 P ${current.page}` : ''}`
+    const known = observer.lastResult?.kind === 'already_known' || observer.lastResult?.kind === 'duplicate'
+    stable.hidden = known
+    if (!known) {
+      const count = current.stableCount || 0
+      const required = current.requiredPolls || observer.requiredPolls || 2
+      const dots = $('#stableDots')
+      dots.replaceChildren()
+      for (let i = 0; i < required; i++) dots.append(el('i', i < count ? 'on' : ''))
+      $('#stableCount').textContent = `${count} / ${required}`
+    }
+    obsCard.classList.add('is-matched')
+  } else {
+    $('#observationKind').textContent = observer.polling ? '正在留意 B 站视频' : '等待下一个课程'
+    $('#observationTitle').textContent = '暂未发现正在播放的 B 站课程'
+    $('#observationUrl').textContent = '在浏览器或 B 站桌面客户端打开视频即可；小窗播放或窗口在后台也能被识别，其他网页不会被记录。'
+    stable.hidden = true
+    obsCard.classList.remove('is-matched')
+  }
+
+  const input = $('#intervalInput')
+  if (!intervalDirty && document.activeElement !== input) input.value = String(Math.round((observer.intervalMs || appState.settings.pollIntervalMs) / 1000))
+  for (const button of document.querySelectorAll('.chip-button')) {
+    button.classList.toggle('is-selected', Number(button.dataset.seconds) === Number(input.value))
+  }
+  const disabled = !enabled || !connected
+  $('#pollNow').disabled = disabled || pollBusy || observer.polling
+  $('#pollNow').classList.toggle('is-busy', pollBusy || observer.polling)
+  $('#intervalSave').disabled = !intervalDirty || !enabled
+  $('#intervalInput').disabled = !enabled
+  for (const b of document.querySelectorAll('.chip-button')) b.disabled = !enabled
+  const message = enabled ? (observer.lastResult?.message || '等待轮询') : '自动识别已暂停，打开右上角开关即可继续'
+  const pm = $('#pollMessage')
+  pm.textContent = message
+  pm.classList.toggle('is-error', observer.lastResult?.kind === 'poll_error' || observer.lastResult?.kind === 'failed')
+  $('#lastPollText').textContent = observer.lastPollAt ? `上次 ${formatClock(observer.lastPollAt)}` : '尚未轮询'
+}
+
+function updateCountdown() {
+  if (!appState) return
+  const o = appState.observer
+  const countdown = $('#countdown')
+  const progress = $('#countdownProgress')
+  if (!appState.settings.enabled) {
+    countdown.textContent = '已暂停'
+    progress.value = 0
+    return
+  }
+  if (o.polling) {
+    countdown.textContent = '正在轮询'
+    progress.value = progress.max
+    return
+  }
+  if (!o.nextPollAt) { countdown.textContent = '准备中'; progress.value = 0; return }
+  if (stateStale) {
+    countdown.textContent = '同步中…'
+    progress.value = 0
+    return
+  }
+  const rawRemaining = o.nextPollAt - Date.now()
+  if (rawRemaining <= 0) {
+    // 到点但新状态还没回来：明确告诉用户正在取最新状态，不把“0 秒”留在页面上。
+    countdown.textContent = '同步中…'
+    progress.value = progress.max
+    return
+  }
+  const remaining = rawRemaining
+  const total = o.intervalMs || appState.settings.pollIntervalMs
+  const seconds = Math.ceil(remaining / 1000)
+  countdown.textContent = seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒` : `${seconds} 秒`
+  progress.max = Math.max(1, total)
+  progress.value = Math.max(0, Math.min(total, total - remaining))
+}
+
+function renderSummary() {
+  const latest = latestRelevantJob()
+  const inProgress = latest && ['processing', 'queued', 'retry', 'failed'].includes(latest.state)
+  const target = chooseSummaryTarget({
+    selectedVideoId, hasActiveJob: Boolean(inProgress), current: appState.observer?.current || {},
+    latestNoteId: appState.latestNoteId,
+  })
+  if (target.kind === 'progress') {
+    renderProgress(latest)
+    return
+  }
+  // 已看到当前课程，但还没把它和知识库里的笔记、正在建立的档案对应起来时，
+  // 绝不能继续展示上一个视频的旧总结。先明确显示“正在确认这一课”。
+  if (target.kind === 'pending-current') {
+    showCurrentPending({ title: target.title })
+    return
+  }
+  const wantedId = target.kind === 'note' ? target.videoId : null
+  if (!wantedId) {
+    showSummaryEmpty()
+    return
+  }
+  if (note && note.videoId === wantedId) {
+    renderNote(note)
+    return
+  }
+  $('#summaryEmpty').hidden = true
+  $('#notePreview').hidden = true
+  $('#summaryProgress').hidden = true
+  $('#summaryBadge').textContent = '读取中'
+  $('#summaryBadge').className = 'badge neutral'
+  if (noteRequestId === 0 || note?._requestedId !== wantedId) loadNote(wantedId)
+  if (inProgress) renderProgress(latest)
+}
+
+async function loadNote(videoId) {
+  noteRequestId += 1
+  const requestId = noteRequestId
+  try {
+    const loaded = await api(`/api/notes/${encodeURIComponent(videoId)}`)
+    if (requestId !== noteRequestId) return
+    loaded._requestedId = videoId
+    note = loaded
+    renderSummary()
+  } catch (error) {
+    if (requestId === noteRequestId) toast(error.message, true)
+  }
+}
+
+function showSummaryEmpty() {
+  $('#summaryProgress').hidden = true
+  $('#notePreview').hidden = true
+  $('#summaryEmpty').hidden = false
+  $('#emptySummaryTitle').textContent = '还没有正在整理的课程'
+  $('#emptySummaryText').textContent = '识别到一个新的 B 站课程后，这里会依次显示资料采集、讲解识别、总结和证据校验进度。'
+  $('#summaryBadge').textContent = '等待中'
+  $('#summaryBadge').className = 'badge neutral'
+  $('#summaryTitle').textContent = '知识正在成形'
+}
+
+function showCurrentPending(current) {
+  $('#summaryProgress').hidden = true
+  $('#notePreview').hidden = true
+  $('#summaryEmpty').hidden = false
+  $('#summaryTitle').textContent = '正在跟住当前课程'
+  $('#summaryBadge').textContent = '确认中'
+  $('#summaryBadge').className = 'badge is-busy'
+  $('#emptySummaryTitle').textContent = '正在确认这一课的知识点'
+  $('#emptySummaryText').textContent = `已看到《${current.title}》。正在核对视频并建立这一课的实时笔记；确认后会只显示当前视频的草稿和终版。`
+}
+
+function stageItems(currentStage) {
+  const list = $('#stageList')
+  list.replaceChildren()
+  const currentIndex = STAGES.findIndex(([key]) => key === currentStage)
+  STAGES.forEach(([key, label], index) => {
+    const li = el('li', 'stage')
+    let status = 'is-pending'
+    if (currentStage === 'error') status = 'is-pending'
+    else if (currentStage === 'completed') status = 'is-done'
+    else if (index < currentIndex) status = 'is-done'
+    else if (index === currentIndex) status = 'is-active'
+    li.classList.add(status)
+    li.dataset.stage = key
+    li.append(el('span', 'stage-dot'))
+    li.append(el('span', '', label))
+    list.append(li)
+  })
+}
+
+function acceptLive(next) {
+  if (!next || typeof next !== 'object' || !next.videoId) return false
+  const current = liveDraft
+  if (current && current.videoId === next.videoId && Number.isFinite(Number(next.revision)) && Number(next.revision) < Number(current.revision)) return false
+  liveDraft = next
+  liveRenderSignature = ''
+  return true
+}
+
+function renderLiveDraft(videoId = appState?.progress?.videoId) {
+  const box = $('#liveNotes')
+  const partsBox = $('#liveParts')
+  const live = liveDraft && liveDraft.videoId === videoId ? liveDraft : null
+  if (!live) {
+    box.hidden = true
+    liveRenderSignature = ''
+    return
+  }
+  const signature = `${live.videoId}:${live.revision}`
+  if (!box.hidden && signature === liveRenderSignature) return
+  liveRenderSignature = signature
+  box.hidden = false
+  const labels = { preparing: '准备中', streaming: '草稿 · 随讲解更新', finalizing: '正在修订终版', revised: '终版已修订', failed: '未完成' }
+  $('#liveStatusText').textContent = labels[live.status] || '实时草稿'
+  $('#liveMessage').textContent = live.status === 'failed' ? (live.error || live.message || '实时笔记没有完成') : (live.message || '')
+  partsBox.replaceChildren()
+  for (const part of live.parts || []) {
+    const article = el('article', 'live-part is-' + (part.status || 'draft'))
+    const head = el('div', 'live-part-head')
+    head.append(el('span', '', `讲解片段 ${part.index + 1} · ${part.label}`))
+    head.append(el('span', 'live-part-status', part.status === 'streaming' ? '正在输出…' : part.status === 'error' ? '未完成' : live.status === 'revised' ? '已由终版校正' : '草稿 · 待校正'))
+    article.append(head)
+    const bodyText = part.text || (part.status === 'streaming' ? '正在听这一段…' : '')
+    article.append(el('pre', 'live-text', bodyText))
+    if (part.error) article.append(el('p', 'live-message', part.error))
+    partsBox.append(article)
+  }
+}
+
+function renderProgress(job) {
+  $('#summaryEmpty').hidden = true
+  $('#notePreview').hidden = true
+  $('#summaryProgress').hidden = false
+  let progress = appState.progress && appState.progress.videoId === job.videoId ? appState.progress : null
+  const waitingForModel = !appState.provider?.ready && ['queued', 'retry'].includes(job.state)
+  let stage = progress?.stage || (job.state === 'processing' ? 'fetching' : job.state === 'failed' ? 'error' : 'queued')
+  let message = progress?.message || ''
+  if (waitingForModel) message = '等待配置模型 API；配置可用后这个任务会自动继续。'
+  else if (job.state === 'queued' && !message) message = '已加入队列，马上开始。'
+  else if (job.state === 'retry' && !message) message = job.error || '稍后自动重试。'
+  else if (job.state === 'failed') message = job.error || progress?.message || '处理失败。'
+  else if (job.state === 'processing' && !progress) message = '后台正在处理这门课程。'
+  $('#progressSubject').textContent = progress?.subject || job.subject || (appState.provider?.ready ? (waitingForModel ? '等待模型' : '正在识别学科') : '等待模型')
+  $('#progressTitle').textContent = job.title || '正在准备课程'
+  $('#progressMessage').textContent = message
+  elapsedStart = progress?.startedAt || job.createdAt || job.updatedAt
+  let badgeText = '正在总结', badgeClass = 'badge is-busy'
+  if (waitingForModel) { badgeText = '等待模型'; badgeClass = 'badge is-warn' }
+  else if (job.state === 'failed') { badgeText = '需要处理'; badgeClass = 'badge is-error' }
+  else if (job.state === 'queued') { badgeText = '排队中'; badgeClass = 'badge neutral' }
+  else if (job.state === 'retry') { badgeText = '稍后重试'; badgeClass = 'badge is-warn' }
+  $('#summaryBadge').textContent = badgeText
+  $('#summaryBadge').className = badgeClass
+  $('#summaryTitle').textContent = '知识正在成形'
+  stageItems(stage)
+  renderLiveDraft(job.videoId)
+
+  const chips = $('#evidenceChips')
+  chips.replaceChildren()
+  const counts = progress?.counts
+  if (counts) {
+    const add = (label, value) => {
+      const chip = el('span', 'evidence-chip')
+      chip.append(document.createTextNode(label + ' '))
+      chip.append(el('strong', '', String(value)))
+      chips.append(chip)
+    }
+    add(counts.description ? '简介' : '无简介', counts.description ? '可用' : '缺失')
+    add('讲解内容', counts.transcript || 0)
+    add('弹幕', counts.danmaku || 0)
+    add('评论', counts.comments || 0)
+    if (progress.transcriptSource === 'local-asr') chips.append(el('span', 'evidence-chip', '自动识别可能有少量误差'))
+  }
+
+  const errorBox = $('#progressError')
+  errorBox.hidden = job.state !== 'failed'
+  if (job.state === 'failed') $('#progressErrorText').textContent = job.error || message
+  $('#retryButton').disabled = job.state !== 'failed'
+  $('#retryButton').dataset.videoId = job.videoId
+}
+
+function renderNote(value) {
+  $('#summaryEmpty').hidden = true
+  $('#summaryProgress').hidden = true
+  const preview = $('#notePreview')
+  preview.hidden = false
+  const n = value.note
+  const meta = value.video || {}
+  $('#summaryBadge').textContent = '已整理'
+  $('#summaryBadge').className = 'badge'
+  $('#summaryTitle').textContent = '知识总结'
+  $('#noteSubject').textContent = value.subject?.name || '未分类'
+  const metaBits = [meta.author, meta.duration, meta.date].filter(Boolean)
+  $('#noteMeta').textContent = metaBits.join(' · ')
+  $('#noteTitle').textContent = value.title || meta.title || '视频知识笔记'
+  const liveForNote = liveDraft && liveDraft.videoId === value.videoId ? liveDraft : null
+  const finalVersion = Boolean(n.finalVersion || (n.sections || []).some((section) => (section.extensions || []).length))
+  const revisingNow = liveForNote && ['revised', 'finalizing'].includes(liveForNote.status)
+  $('#summaryBadge').textContent = finalVersion || revisingNow ? '终版' : '已整理'
+  const revisionNote = $('#revisionNote')
+  if (revisingNow) {
+    revisionNote.hidden = false
+    revisionNote.textContent = liveForNote.status === 'revised'
+      ? '终版：已对照完整讲解，修正前面实时草稿中的不完整或不准确表述。'
+      : '终版正在修订：完整讲解已收到，正在校正前面的实时草稿。'
+  } else if (finalVersion) {
+    revisionNote.hidden = false
+    revisionNote.textContent = '终版：已对照完整讲解校正，并为每个知识主题附上结合视频知识点的拓展。'
+  } else revisionNote.hidden = true
+  const signature = JSON.stringify([value.videoId, n.summary, n.takeaways?.length, n.sections?.length, n.sections, n.finalVersion, value.coverage?.note, value.session?.status, value.documentId, liveForNote?.status || ''])
+  // SSE 会周期性重发状态。内容没变时不要重建 <details>，否则用户展开的主题会被收起。
+  if (renderedNote === value && renderedNoteSignature === signature) return
+  renderedNote = value
+  renderedNoteSignature = signature
+  $('#noteSummary').textContent = n.summary || '这份笔记还没有摘要。'
+  const takeaways = $('#noteTakeaways')
+  takeaways.replaceChildren()
+  for (const item of n.takeaways || []) takeaways.append(el('li', '', item))
+  takeaways.hidden = !(n.takeaways || []).length
+  const sections = $('#noteSections')
+  sections.replaceChildren()
+  let opened = openSections.get(value.videoId)
+  if (!opened) { opened = new Set([0]); openSections.set(value.videoId, opened) }
+  ;(n.sections || []).forEach((section, index) => {
+    const details = el('details', 'note-section')
+    details.open = opened.has(index)
+    details.addEventListener('toggle', () => {
+      if (details.open) opened.add(index)
+      else opened.delete(index)
+    })
+    const summary = el('summary', 'section-summary')
+    summary.append(el('h3', '', section.title || `主题 ${index + 1}`))
+    const sectionDownload = el('a', 'section-download', '下载本知识点')
+    sectionDownload.href = `/api/notes/${encodeURIComponent(value.videoId)}/sections/${index}/download`
+    sectionDownload.title = '把当前这个知识点单独下载为 Word'
+    sectionDownload.addEventListener('click', (event) => event.stopPropagation())
+    sectionDownload.addEventListener('keydown', (event) => { if (event.key === 'Enter') event.stopPropagation() })
+    summary.append(sectionDownload)
+    details.append(summary)
+    const ul = el('ul')
+    for (const point of section.points || []) {
+      const li = el('li')
+      li.append(document.createTextNode(point.text || ''))
+      if (point.aside) li.append(el('span', 'point-aside', '补充：' + point.aside))
+      ul.append(li)
+    }
+    details.append(ul)
+    if ((section.extensions || []).length) {
+      const extensionBox = el('div', 'section-extension')
+      extensionBox.append(el('span', 'extension-label', '拓展讲解 · 结合视频知识点（AI 补充，非讲师原话）'))
+      for (const extension of section.extensions) {
+        if (extension.title) extensionBox.append(el('h4', '', extension.title))
+        if (extension.text) {
+          const block = el('div', 'extension-block')
+          block.append(el('strong', 'extension-key', '它是什么'))
+          block.append(el('p', '', extension.text))
+          extensionBox.append(block)
+        }
+        if ((extension.advantages || []).length) {
+          const block = el('div', 'extension-block')
+          block.append(el('strong', 'extension-key', '优点与适用'))
+          const list = el('ul', 'extension-list')
+          for (const item of extension.advantages) list.append(el('li', '', item))
+          block.append(list)
+          extensionBox.append(block)
+        }
+        if ((extension.howTo || []).length) {
+          const block = el('div', 'extension-block')
+          block.append(el('strong', 'extension-key', '怎么做'))
+          const list = el('ol', 'extension-list')
+          for (const item of extension.howTo) list.append(el('li', '', item))
+          block.append(list)
+          extensionBox.append(block)
+        }
+        if (extension.example) {
+          const block = el('div', 'extension-block')
+          block.append(el('strong', 'extension-key', '例子'))
+          block.append(el('p', '', extension.example))
+          extensionBox.append(block)
+        }
+      }
+      details.append(extensionBox)
+    }
+    sections.append(details)
+  })
+  sections.hidden = !(n.sections || []).length
+  $('#noteCoverage').textContent = String(value.coverage?.note || '')
+    .replace(/本地语音转写|语音转写|机器转写|自动转写|转写/g, '课程讲解')
+    .replace(/字幕|章节正文/g, '讲解内容')
+  $('#deliveryStatus').textContent = value.session?.stale
+    ? '页面与 Word 已更新 · DSH 会话中仍是上一版附件'
+    : value.session?.status === 'delivered'
+      ? 'DSH 学习会话已交付'
+      : 'Word 已就绪 · DSH 会话可在 DSH 运行时补送'
+  const link = $('#downloadWord')
+  if (value.documentId) {
+    link.href = `/api/documents/${encodeURIComponent(value.documentId)}`
+    link.hidden = false
+  } else link.hidden = true
+}
+
+function renderLibrary() {
+  const all = appState.notes || []
+  const filters = $('#subjectFilters')
+  const subjects = [...new Set(all.map((n) => n.subject).filter(Boolean))]
+  if (subjectFilter !== 'all' && !subjects.includes(subjectFilter)) subjectFilter = 'all'
+  filters.replaceChildren()
+  if (subjects.length > 1) {
+    for (const [key, label] of [['all', '全部'], ...subjects.map((s) => [s, s])]) {
+      const b = el('button', 'filter-button' + (subjectFilter === key ? ' is-active' : ''), label)
+      b.type = 'button'
+      b.setAttribute('aria-pressed', String(subjectFilter === key))
+      b.addEventListener('click', () => { subjectFilter = key; renderLibrary() })
+      filters.append(b)
+    }
+  }
+  const list = $('#noteList')
+  list.replaceChildren()
+  const shown = all.filter((n) => subjectFilter === 'all' || n.subject === subjectFilter)
+  $('#libraryEmpty').hidden = shown.length > 0
+  $('#libraryTitle').textContent = shown.length ? `最近整理的笔记 · ${shown.length}` : '最近整理的笔记'
+  for (const n of shown) {
+    const card = el('article', 'note-card' + ((selectedVideoId || appState.latestNoteId) === n.videoId ? ' is-selected' : ''))
+    const openButton = el('button', 'note-open')
+    openButton.type = 'button'
+    openButton.setAttribute('aria-pressed', String((selectedVideoId || appState.latestNoteId) === n.videoId))
+    openButton.setAttribute('aria-label', `查看笔记：${n.title || '未命名课程'}`)
+    const meta = el('div', 'card-meta')
+    meta.append(el('span', '', n.subject || '未分类'))
+    meta.append(el('span', '', shortDate(n.createdAt)))
+    openButton.append(meta)
+    openButton.append(el('h3', '', n.title || '未命名课程'))
+    openButton.append(el('p', '', n.summary || '暂无摘要'))
+    const tail = el('span', 'card-tail', '查看笔记 →')
+    openButton.append(tail)
+    openButton.addEventListener('click', () => {
+      selectedVideoId = n.videoId
+      note = null
+      render()
+      loadNote(n.videoId)
+    })
+    const deleteButton = el('button', 'note-delete', '删除')
+    deleteButton.type = 'button'
+    deleteButton.setAttribute('aria-label', `删除笔记：${n.title || '未命名课程'}`)
+    deleteButton.addEventListener('click', () => askDelete(n))
+    card.append(openButton, deleteButton)
+    list.append(card)
+  }
+}
+
+function updateElapsed() {
+  const node = $('#progressElapsed')
+  if (!elapsedStart || $('#summaryProgress').hidden) return
+  const seconds = Math.max(0, Math.round((Date.now() - elapsedStart) / 1000))
+  node.textContent = `${seconds} 秒`
+}
+
+function syncSettingsForm() {
+  if (!appState) return
+  const p = appState.provider
+  $('#baseUrlInput').value = p.baseUrl || ''
+  $('#modelInput').value = p.model || ''
+  $('#apiKeyInput').value = ''
+  $('#apiKeyInput').placeholder = p.hasKey ? `已保存 ${p.maskedKey}，留空不修改` : '请输入 API Key'
+  $('#keyHint').textContent = p.hasKey ? 'API Key 已用当前 Windows 用户加密保存；留空会继续使用原 Key。' : 'Key 使用当前 Windows 用户的系统加密保存，页面不会回显明文。'
+  $('#stablePollsInput').value = String(appState.settings.stablePolls)
+  $('#providerSaved').textContent = p.configured ? '已配置' : '未配置'
+  $('#providerMessage').textContent = ''
+  $('#providerMessage').className = 'inline-message'
+  $('#advancedMessage').textContent = ''
+  $('#advancedMessage').className = 'inline-message'
+}
+
+function openSettings() {
+  syncSettingsForm()
+  const dialog = $('#settingsDialog')
+  if (!dialog.open) dialog.showModal()
+}
+
+async function setBusy(button, busy, label) {
+  if (!button.dataset.label) button.dataset.label = button.textContent
+  button.disabled = busy
+  button.classList.toggle('is-busy', busy)
+  button.textContent = busy ? label : button.dataset.label
+}
+
+async function toggleEnabled(event) {
+  const desired = event.target.checked
+  event.target.disabled = true
+  try {
+    acceptState(await api('/api/settings', { method: 'PATCH', body: { enabled: desired } }))
+    toast(desired ? '已开启自动识别' : '已暂停自动识别；当前任务会安全完成')
+  } catch (error) {
+    event.target.checked = !desired
+    toast(error.message, true)
+  } finally {
+    event.target.disabled = false
+    if (appState) render()
+  }
+}
+
+async function saveInterval(seconds) {
+  clearTimeout(toastTimer)
+  const error = $('#intervalError')
+  error.hidden = true
+  const value = Number(seconds)
+  if (!Number.isInteger(value) || value < 3 || value > 3600) {
+    error.textContent = '请输入 3 到 3600 之间的整数秒。'
+    error.hidden = false
+    return
+  }
+  const button = $('#intervalSave')
+  button.disabled = true
+  try {
+    const next = await api('/api/settings', { method: 'PATCH', body: { pollIntervalMs: value * 1000 } })
+    intervalDirty = false
+    acceptState(next)
+    toast(`轮询间隔已改为 ${value} 秒，下一次轮询已重新计时`)
+  } catch (err) {
+    error.textContent = err.message
+    error.hidden = false
+  } finally {
+    if (appState) render()
+  }
+}
+
+async function pollNow() {
+  if (pollBusy) return
+  pollBusy = true
+  renderPolling()
+  try {
+    const result = await api('/api/poll', { method: 'POST', body: {} })
+    if (result?.reason) toast(result.reason, true)
+    await refreshState()
+    if (appState?.observer?.lastResult?.message) toast(appState.observer.lastResult.message)
+  } catch (error) {
+    toast(error.message, true)
+  } finally {
+    pollBusy = false
+    renderPolling()
+  }
+}
+
+async function retryJob() {
+  const id = $('#retryButton').dataset.videoId
+  if (!id) return
+  const button = $('#retryButton')
+  button.disabled = true
+  try {
+    const result = await api('/api/retry', { method: 'POST', body: { videoId: id } })
+    toast(result.message || '已重新排队')
+    await refreshState()
+  } catch (error) {
+    toast(error.message, true)
+    button.disabled = false
+  }
+}
+
+async function saveProvider() {
+  const button = $('#saveProvider')
+  const message = $('#providerMessage')
+  const body = {
+    baseUrl: $('#baseUrlInput').value.trim(),
+    model: $('#modelInput').value.trim(),
+  }
+  const key = $('#apiKeyInput').value.trim()
+  if (key) body.apiKey = key
+  setBusy(button, true, '正在保存…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const result = await api('/api/provider', { method: 'PUT', body })
+    message.textContent = result.message
+    message.classList.add('is-ok')
+    $('#apiKeyInput').value = ''
+    await refreshState()
+    syncSettingsForm()
+    message.textContent = result.message
+    message.classList.add('is-ok')
+    toast(result.message)
+  } catch (error) {
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
+async function testProviderConnection() {
+  const button = $('#testProvider')
+  const message = $('#providerMessage')
+  const body = { baseUrl: $('#baseUrlInput').value.trim(), model: $('#modelInput').value.trim() }
+  const key = $('#apiKeyInput').value.trim()
+  if (key) body.apiKey = key
+  setBusy(button, true, '正在测试…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const result = await api('/api/provider/test', { method: 'POST', body })
+    message.textContent = result.message
+    message.classList.add('is-ok')
+  } catch (error) {
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
+async function saveAdvanced() {
+  const button = $('#saveAdvanced')
+  const message = $('#advancedMessage')
+  const value = Number($('#stablePollsInput').value)
+  if (!Number.isInteger(value) || value < 1 || value > 5) {
+    message.textContent = '请输入 1 到 5 之间的整数。'
+    message.className = 'inline-message is-error'
+    return
+  }
+  setBusy(button, true, '正在保存…')
+  try {
+    acceptState(await api('/api/settings', { method: 'PATCH', body: { stablePolls: value } }))
+    message.textContent = '连续确认次数已保存。'
+    message.className = 'inline-message is-ok'
+  } catch (error) {
+    message.textContent = error.message
+    message.className = 'inline-message is-error'
+  } finally {
+    setBusy(button, false)
+  }
+}
+
+async function shutdown() {
+  if (!window.confirm('退出后自动轮询和后台服务都会停止。正在生成的文档会先安全完成，未完成任务下次启动继续。确定退出？')) return
+  try {
+    await api('/api/shutdown', { method: 'POST', body: {} })
+    $('#settingsDialog').close()
+    stoppedManually = true
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+    closeEvents()
+    connected = false
+    stateStale = false
+    appState = null
+    $('#disconnected').hidden = false
+    $('#disconnected strong').textContent = 'CourseTrace 后台已退出'
+    $('#disconnected p').textContent = '可以从桌面 CourseTrace 快捷方式再次启动。'
+    renderConnection()
+  } catch (error) {
+    toast(error.message, true)
+  }
+}
+
+function askDelete(entry) {
+  pendingDeleteId = entry.videoId
+  $('#deleteTitle').textContent = `删除《${entry.title || '这份笔记'}》？`
+  $('#deleteDescription').textContent = `将删除“${entry.subject || '未分类'}”下的这条学习笔记及其 Word 文件，并重新整理对应学习手册。`
+  $('#deleteError').hidden = true
+  const dialog = $('#deleteDialog')
+  if (!dialog.open) dialog.showModal()
+}
+
+async function confirmDelete() {
+  if (!pendingDeleteId || deleteBusy) return
+  const videoId = pendingDeleteId
+  const button = $('#confirmDelete')
+  deleteBusy = true
+  button.disabled = true
+  button.textContent = '正在删除…'
+  try {
+    const result = await api(`/api/notes/${encodeURIComponent(videoId)}`, { method: 'DELETE', body: {} })
+    $('#deleteDialog').close()
+    pendingDeleteId = null
+    openSections.delete(videoId)
+    if (selectedVideoId === videoId) selectedVideoId = null
+    note = null
+    renderedNote = null
+    renderedNoteSignature = ''
+    await refreshState()
+    toast(result.message || '笔记已删除')
+  } catch (error) {
+    const message = $('#deleteError')
+    message.textContent = error.message
+    message.hidden = false
+  } finally {
+    deleteBusy = false
+    button.disabled = false
+    button.textContent = '确认删除'
+  }
+}
+
+function bind() {
+  $('#enabledToggle').addEventListener('change', toggleEnabled)
+  $('#settingsButton').addEventListener('click', openSettings)
+  $('#bannerSetup').addEventListener('click', openSettings)
+  $('#closeSettings').addEventListener('click', () => $('#settingsDialog').close())
+  $('#settingsDialog').addEventListener('click', (event) => { if (event.target === $('#settingsDialog')) $('#settingsDialog').close() })
+  $('#settingsForm').addEventListener('submit', (event) => event.preventDefault())
+  $('#intervalInput').addEventListener('input', () => {
+    intervalDirty = true
+    $('#intervalError').hidden = true
+    $('#intervalSave').disabled = false
+    for (const b of document.querySelectorAll('.chip-button')) b.classList.toggle('is-selected', Number(b.dataset.seconds) === Number($('#intervalInput').value))
+  })
+  $('#intervalInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); saveInterval($('#intervalInput').value) } })
+  $('#intervalForm').addEventListener('submit', (event) => { event.preventDefault(); saveInterval($('#intervalInput').value) })
+  for (const b of document.querySelectorAll('.chip-button')) b.addEventListener('click', () => { $('#intervalInput').value = b.dataset.seconds; intervalDirty = true; saveInterval(b.dataset.seconds) })
+  $('#pollNow').addEventListener('click', pollNow)
+  $('#retryButton').addEventListener('click', retryJob)
+  $('#saveProvider').addEventListener('click', saveProvider)
+  $('#testProvider').addEventListener('click', testProviderConnection)
+  $('#saveAdvanced').addEventListener('click', saveAdvanced)
+  $('#shutdownButton').addEventListener('click', shutdown)
+  $('#cancelDelete').addEventListener('click', () => { if (!deleteBusy) $('#deleteDialog').close() })
+  $('#confirmDelete').addEventListener('click', confirmDelete)
+  $('#reconnectButton').addEventListener('click', () => window.location.reload())
+  document.addEventListener('visibilitychange', resumeSync)
+  window.addEventListener('focus', resumeSync)
+  window.addEventListener('online', resumeSync)
+  window.addEventListener('pageshow', resumeSync)
+  window.addEventListener('beforeunload', () => {
+    clearTimeout(reconnectTimer)
+    closeEvents()
+  })
+}
+
+bind()
+setInterval(() => { updateCountdown(); updateElapsed(); monitorConnection() }, 250)
+refreshState().then(connect)

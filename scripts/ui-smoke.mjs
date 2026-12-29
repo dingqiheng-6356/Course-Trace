@@ -1,0 +1,176 @@
+// 真实 Chrome（无头）对正在运行的本地页面做一次交互冒烟测试。会临时切换开关和
+// 轮询间隔，结束后恢复为 10 秒与开启状态。不读取或填写模型 API Key。
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:net'
+
+const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+const base = process.env.COURSETRACE_URL || 'http://127.0.0.1:8787'
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitState(predicate, timeoutMs = 4000) {
+  const until = Date.now() + timeoutMs
+  let value
+  while (Date.now() < until) {
+    value = await (await fetch(base + '/api/state')).json()
+    if (predicate(value)) return value
+    await sleep(120)
+  }
+  return value
+}
+const profile = mkdtempSync(join(tmpdir(), 'coursetrace-ui-'))
+const free = await new Promise((resolve, reject) => {
+  const s = createServer()
+  s.once('error', reject)
+  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) })
+})
+const child = spawn(chrome, ['--headless=new', `--remote-debugging-port=${free}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-gpu', '--no-sandbox', '--window-size=1280,1100', 'about:blank'], { stdio: 'ignore', windowsHide: true })
+
+async function waitJson(path) {
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch(`http://127.0.0.1:${free}${path}`); if (r.ok) return await r.json() } catch { /* wait */ }
+    await sleep(200)
+  }
+  throw new Error('Chrome DevTools 未就绪')
+}
+
+let ws
+try {
+  const targets = await waitJson('/json/list')
+  const page = targets.find((t) => t.type === 'page')
+  ws = new WebSocket(page.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+  let seq = 0
+  const pending = new Map()
+  const exceptions = []
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data)
+    if (msg.id) { const p = pending.get(msg.id); if (p) { pending.delete(msg.id); msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result) } }
+    else if (msg.method === 'Runtime.exceptionThrown') exceptions.push(msg.params.exceptionDetails?.text || 'runtime exception')
+  }
+  const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })) })
+  const evaluate = async (expression) => {
+    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || '页面脚本异常')
+    return result.result.value
+  }
+  await send('Page.enable'); await send('Runtime.enable')
+  await send('Page.navigate', { url: base + '/' })
+  let initial
+  for (let i = 0; i < 50; i++) {
+    await sleep(300)
+    initial = await evaluate(`({title:document.title, connected:document.querySelector('#connectionLabel').textContent, interval:document.querySelector('#intervalInput').value, note:document.querySelector('#noteTitle').textContent, cards:document.querySelectorAll('.note-card').length, overflow:document.documentElement.scrollWidth>window.innerWidth, stacked:(() => { const a=document.querySelector('.poll-panel').getBoundingClientRect(); const b=document.querySelector('.summary-panel').getBoundingClientRect(); return b.top >= a.bottom - 1; })()})`)
+    // 本机同时在跑别的测试时，PowerShell 读取当前窗口偶尔会变慢；给初始连接留出恢复时间。
+    if (initial.connected.includes('已连接') && initial.note) break
+  }
+  if (!initial.connected.includes('已连接')) throw new Error('页面未显示已连接：' + initial.connected)
+  if (!initial.note) throw new Error('页面没有渲染已有笔记')
+  if (initial.overflow) throw new Error('桌面页面存在横向溢出')
+  if (!initial.stacked) throw new Error('实时轮询和实时总结没有上下排列')
+  const sectionMeta = await evaluate(`(() => { const a=document.querySelector('.section-download'); return { count:document.querySelectorAll('.section-download').length, href:a?.href || '' } })()`)
+  if (sectionMeta.count < 2) throw new Error('不是每个知识主题都有单独下载入口')
+  const sectionFile = await fetch(sectionMeta.href)
+  if (!sectionFile.ok || !/wordprocessingml/.test(sectionFile.headers.get('content-type') || '')) throw new Error('单个知识点 Word 下载失败')
+  await sectionFile.arrayBuffer()
+  if (await evaluate(`document.querySelectorAll('.section-extension').length`) < 1) throw new Error('终版笔记没有显示与视频知识点结合的拓展')
+  const noteWords = await evaluate(`document.querySelector('#notePreview').innerText`)
+  if (/转写|字幕/.test(noteWords)) throw new Error('笔记正文里仍出现了机器转写/字幕字样')
+  const extensionWords = await evaluate(`document.querySelector('.section-extension')?.innerText || ''`)
+  for (const label of ['它是什么', '优点与适用', '怎么做']) {
+    if (!extensionWords.includes(label)) throw new Error('拓展讲解缺少板块：' + label)
+  }
+  // 只验证删除弹窗和取消，真实删除行为由隔离的运行时测试覆盖，绝不删用户的笔记。
+  await evaluate(`document.querySelector('.note-delete').click()`)
+  await sleep(150)
+  const deleteDialog = await evaluate(`({ open:document.querySelector('#deleteDialog').open, title:document.querySelector('#deleteTitle').textContent })`)
+  if (!deleteDialog.open || !deleteDialog.title.includes('删除')) throw new Error('删除按钮没有打开确认弹窗')
+  await evaluate(`document.querySelector('#cancelDelete').click()`)
+  await sleep(100)
+  if (await evaluate(`document.querySelector('#deleteDialog').open`)) throw new Error('取消删除后弹窗没有关闭')
+  // 回归：展开第二个主题后跨过至少一次 SSE 状态刷新，不能被重绘收起。
+  const opened = await evaluate(`(() => { const d=document.querySelectorAll('#noteSections details')[1]; if(!d) return false; d.open=true; return d.open })()`)
+  if (!opened) throw new Error('没有可展开的知识主题')
+  await sleep(3300)
+  const stayedOpen = await evaluate(`document.querySelectorAll('#noteSections details')[1].open`)
+  if (!stayedOpen) throw new Error('实时状态刷新后展开了的知识主题又被收回')
+  await evaluate(`document.querySelectorAll('#noteSections details')[1].open=false`)
+  await sleep(3300)
+  const stayedClosed = await evaluate(`!document.querySelectorAll('#noteSections details')[1].open`)
+  if (!stayedClosed) throw new Error('用户主动收起的主题被状态刷新重新展开')
+  const original = await (await fetch(base + '/api/state')).json()
+  const originalInterval = Math.round(original.settings.pollIntervalMs / 1000)
+  const originalEnabled = original.settings.enabled
+
+  // 关闭再打开开关，验证状态改变和持久化 API。
+  await evaluate(`document.querySelector('#enabledToggle').click()`)
+  await sleep(500)
+  let st = await (await fetch(base + '/api/state')).json()
+  if (st.settings.enabled !== false) throw new Error('界面开关未能暂停自动识别')
+  const badge = await evaluate(`document.querySelector('#pollBadgeText').textContent`)
+  if (badge !== '已暂停') throw new Error('关闭后的轮询徽标不对：' + badge)
+  await evaluate(`document.querySelector('#enabledToggle').click()`)
+  await sleep(400)
+
+  // 非法间隔应该在页面内被拦截，不发给后台。
+  await evaluate(`(() => { const i=document.querySelector('#intervalInput'); i.value='1'; i.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#intervalSave').click(); })()`)
+  await sleep(150)
+  const errorVisible = await evaluate(`!document.querySelector('#intervalError').hidden`)
+  if (!errorVisible) throw new Error('非法轮询间隔没有在页面显示错误')
+  // 修改为 7 秒，再恢复原值。
+  await evaluate(`(() => { const i=document.querySelector('#intervalInput'); i.value='7'; i.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#intervalSave').click(); })()`)
+  st = await waitState((x) => x.settings.pollIntervalMs === 7000)
+  if (st.settings.pollIntervalMs !== 7000) throw new Error('界面修改轮询间隔未生效')
+  await evaluate(`(() => { const i=document.querySelector('#intervalInput'); i.value='${originalInterval}'; i.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#intervalSave').click(); })()`)
+  await waitState((x) => x.settings.pollIntervalMs === originalInterval * 1000)
+  if (!originalEnabled) await evaluate(`document.querySelector('#enabledToggle').click()`)
+
+  await evaluate(`document.querySelector('#pollNow').click()`)
+  await sleep(1300)
+  st = await (await fetch(base + '/api/state')).json()
+  if (!st.observer.lastPollAt) throw new Error('立即轮询按钮没有触发轮询')
+  await evaluate(`document.querySelector('#settingsButton').click()`)
+  await sleep(200)
+  const dialogOpen = await evaluate(`document.querySelector('#settingsDialog').open`)
+  if (!dialogOpen) throw new Error('设置按钮没有打开设置对话框')
+  await evaluate(`document.querySelector('#closeSettings').click()`)
+
+  const shot = await send('Page.captureScreenshot', { format: 'png' })
+  writeFileSync(join(process.cwd(), 'data', 'ui-live.png'), Buffer.from(shot.data, 'base64'))
+  await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
+  await sleep(250)
+  const libraryShot = await send('Page.captureScreenshot', { format: 'png' })
+  writeFileSync(join(process.cwd(), 'data', 'ui-library.png'), Buffer.from(libraryShot.data, 'base64'))
+  // 故障注入：让 SSE 永远连不上，但普通 HTTP 仍可用。页面必须自己补拉状态，
+  // 不能停在“0 秒/上次 10:46:12”。这是“连接没断但永远没有新状态”的回归测试。
+  await send('Network.enable')
+  await send('Network.setBlockedURLs', { urls: ['*api/events*'] })
+  await send('Page.reload')
+  let fallbackStart
+  for (let i = 0; i < 40; i++) {
+    await sleep(300)
+    fallbackStart = await evaluate(`({ requests:performance.getEntriesByType('resource').filter((e)=>e.name.includes('/api/state')).length, countdown:document.querySelector('#countdown').textContent, lastPoll:document.querySelector('#lastPollText').textContent, connection:document.querySelector('#connectionLabel').textContent })`)
+    if (fallbackStart.connection.includes('已连接') || fallbackStart.connection.includes('同步')) break
+  }
+  if (!fallbackStart.connection.includes('已连接') && !fallbackStart.connection.includes('同步')) throw new Error('SSE 不可用但 HTTP 可用时，页面没有正常显示连接状态：' + JSON.stringify({ fallbackStart, exceptions: exceptions.slice(-3) }))
+  let fallbackNow = fallbackStart
+  let fallbackRecovered = false
+  for (let i = 0; i < 36; i++) {
+    await sleep(500)
+    fallbackNow = await evaluate(`({ requests:performance.getEntriesByType('resource').filter((e)=>e.name.includes('/api/state')).length, countdown:document.querySelector('#countdown').textContent, lastPoll:document.querySelector('#lastPollText').textContent, connection:document.querySelector('#connectionLabel').textContent })`)
+    if (fallbackNow.requests > fallbackStart.requests + 1 && fallbackNow.countdown !== '0 秒' && fallbackNow.countdown !== '同步中…') {
+      fallbackRecovered = true
+      break
+    }
+  }
+  if (!fallbackRecovered) throw new Error('SSE 静默失效时页面卡住了：' + JSON.stringify({ fallbackStart, fallbackNow }))
+  if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
+  if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
+  if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
+  console.log(JSON.stringify({ ok: true, ...initial, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+} finally {
+  try { ws?.close() } catch { /* ignore */ }
+  try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }
+  await sleep(300)
+  try { rmSync(profile, { recursive: true, force: true }) } catch { /* ignore */ }
+}

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f5f6f1">
+  <title>CourseTrace · 课程助手</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" role="img"><path d="M7 7.5h8.2c1.7 0 2.8.8 3.8 1.8 1-1 2.1-1.8 3.8-1.8H24v17h-1.2c-1.7 0-2.8.8-3.8 1.8-1-1-2.1-1.8-3.8-1.8H7v-17Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 9.3v17M11 13h4.5M11 17h4.5M21 13h2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-copy">
+        <strong>CourseTrace</strong>
+        <span>本地课程助手</span>
+      </span>
+    </div>
+    <div class="top-actions">
+      <span id="connection" class="connection is-connecting"><span class="dot"></span><span id="connectionLabel">正在连接本地服务</span></span>
+      <label class="switch-label" for="enabledToggle">
+        <span>自动识别课程</span>
+        <span class="switch">
+          <input id="enabledToggle" type="checkbox" role="switch" aria-describedby="enabledHint">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </span>
+      </label>
+      <button id="settingsButton" class="icon-button" type="button" aria-label="打开设置" title="设置">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7M16 7h4M4 17h3M12 17h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="14" cy="7" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9.5" cy="17" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section id="setupBanner" class="banner" hidden>
+      <div class="banner-icon" aria-hidden="true">!</div>
+      <div class="banner-copy">
+        <strong>还差一步就能生成新笔记</strong>
+        <span>轮询和资料抓取可以先运行；配置模型 API 后，等待中的课程会自动继续总结。</span>
+      </div>
+      <button id="bannerSetup" class="button secondary small" type="button">配置模型</button>
+    </section>
+
+    <p id="enabledHint" class="sr-only">关闭后停止新的轮询与任务调度，正在生成的文档会完成。</p>
+
+    <div class="grid main-grid">
+      <section class="panel poll-panel" aria-labelledby="pollTitle">
+        <header class="panel-head">
+          <div>
+            <p class="eyebrow">实时轮询</p>
+            <h1 id="pollTitle">在看什么课？</h1>
+          </div>
+          <span id="pollBadge" class="badge"><span class="badge-dot"></span><span id="pollBadgeText">连接中</span></span>
+        </header>
+
+        <div class="observation-card" id="observationCard">
+          <div class="observation-art" aria-hidden="true">
+            <svg viewBox="0 0 64 64"><rect x="12" y="20" width="40" height="28" rx="6" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="m28 28 11 6-11 6V28Z" fill="currentColor"/><path d="M8 22v-4a4 4 0 0 1 4-4h10M56 42v4a4 4 0 0 1-4 4H42" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+          </div>
+          <div class="observation-copy">
+            <span id="observationKind" class="mini-label">等待第一次轮询</span>
+            <h2 id="observationTitle">打开一个 B 站视频课程</h2>
+            <p id="observationUrl">CourseTrace 会同时留意浏览器和 B 站桌面客户端，只把新的课程分 P 加入整理队列。</p>
+          </div>
+          <div id="stableBox" class="stable-box" hidden>
+            <span class="mini-label">稳定确认</span>
+            <div id="stableDots" class="stable-dots" aria-hidden="true"></div>
+            <span id="stableCount">0 / 2</span>
+          </div>
+        </div>
+
+        <div class="countdown-row">
+          <div>
+            <span class="mini-label">下一次轮询</span>
+            <strong id="countdown" class="countdown">—</strong>
+          </div>
+          <progress id="countdownProgress" max="100" value="0" aria-label="距离下一次轮询的进度"></progress>
+          <span id="lastPollText" class="muted">尚未轮询</span>
+        </div>
+
+        <div class="poll-controls">
+          <form id="intervalForm" class="interval-form" novalidate>
+            <label for="intervalInput">轮询间隔</label>
+            <div class="input-with-unit">
+              <input id="intervalInput" type="number" inputmode="numeric" min="3" max="3600" step="1" value="10" aria-describedby="intervalError">
+              <span>秒</span>
+            </div>
+            <button id="intervalSave" class="button small" type="submit">应用</button>
+          </form>
+          <div class="quick-times" aria-label="常用轮询间隔">
+            <button type="button" class="chip-button" data-seconds="5">5 秒</button>
+            <button type="button" class="chip-button" data-seconds="10">10 秒</button>
+            <button type="button" class="chip-button" data-seconds="30">30 秒</button>
+            <button type="button" class="chip-button" data-seconds="60">60 秒</button>
+          </div>
+          <p id="intervalError" class="field-error" role="alert" hidden></p>
+        </div>
+
+        <footer class="panel-foot">
+          <p id="pollMessage" class="status-note" aria-live="polite">正在读取运行状态…</p>
+          <button id="pollNow" class="button primary" type="button">立即轮询</button>
+        </footer>
+      </section>
+
+      <section class="panel summary-panel" aria-labelledby="summaryTitle">
+        <header class="panel-head">
+          <div>
+            <p class="eyebrow">实时总结</p>
+            <h1 id="summaryTitle">知识正在成形</h1>
+          </div>
+          <span id="summaryBadge" class="badge neutral">等待中</span>
+        </header>
+
+        <div id="summaryEmpty" class="empty-state">
+          <div class="empty-mark" aria-hidden="true">
+            <svg viewBox="0 0 72 72"><path d="M18 14h24c6 0 12 4 12 11v33H30c-7 0-12-4-12-10V14Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M27 27h16M27 35h20M27 43h13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M55 20v34" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          </div>
+          <h2 id="emptySummaryTitle">还没有正在整理的课程</h2>
+          <p id="emptySummaryText">识别到一个新的 B 站课程后，这里会依次显示资料采集、讲解识别、总结和证据校验进度。</p>
+        </div>
+
+        <div id="summaryProgress" class="progress-view" hidden>
+          <div class="progress-heading">
+            <div>
+              <span id="progressSubject" class="subject-tag">等待分类</span>
+              <h2 id="progressTitle">正在读取课程…</h2>
+            </div>
+            <span id="progressElapsed" class="elapsed">0 秒</span>
+          </div>
+          <p id="progressMessage" class="progress-message">准备开始</p>
+          <section id="liveNotes" class="live-notes" aria-live="polite" hidden>
+            <header class="live-head">
+              <span class="live-dot" aria-hidden="true"></span>
+              <strong>实时笔记</strong>
+              <span id="liveStatusText" class="live-status">草稿 · 随讲解更新</span>
+            </header>
+            <p id="liveMessage" class="live-message"></p>
+            <div id="liveParts" class="live-parts"></div>
+            <p class="live-foot">草稿只基于已经出现的讲解；完整听完后，会对照全部内容校正并输出终版。</p>
+          </section>
+          <ol id="stageList" class="stages" aria-label="总结阶段"></ol>
+          <div id="evidenceChips" class="evidence-chips" aria-label="资料数量"></div>
+          <div id="progressError" class="error-box" hidden>
+            <strong>这一步没有完成</strong>
+            <p id="progressErrorText"></p>
+            <button id="retryButton" class="button small" type="button">重试</button>
+          </div>
+        </div>
+
+        <article id="notePreview" class="note-preview" hidden>
+          <div class="note-heading">
+            <span id="noteSubject" class="subject-tag">学科</span>
+            <span id="noteMeta" class="note-meta"></span>
+          </div>
+          <h2 id="noteTitle"></h2>
+          <p id="noteSummary" class="note-summary"></p>
+          <p id="revisionNote" class="revision-note" hidden></p>
+          <ul id="noteTakeaways" class="takeaways"></ul>
+          <div id="noteSections" class="note-sections"></div>
+          <div class="note-footer">
+            <p id="noteCoverage" class="coverage"></p>
+            <div class="note-actions">
+              <span id="deliveryStatus" class="delivery-status"></span>
+              <a id="downloadWord" class="button primary" href="#" download>下载 Word 笔记</a>
+            </div>
+          </div>
+        </article>
+      </section>
+    </div>
+
+    <section class="panel library-panel" aria-labelledby="libraryTitle">
+      <header class="panel-head library-head">
+        <div>
+          <p class="eyebrow">知识库</p>
+          <h2 id="libraryTitle">最近整理的笔记</h2>
+        </div>
+        <div id="subjectFilters" class="filters" aria-label="按学科筛选"></div>
+      </header>
+      <div id="noteList" class="note-list"></div>
+      <p id="libraryEmpty" class="empty-copy" hidden>还没有完成的笔记。识别并整理第一节课程后，它会出现在这里。</p>
+    </section>
+
+    <p id="footerHint" class="page-foot">本地处理 · 关闭此标签页后，课程观察仍会继续运行。可在设置里退出后台服务。</p>
+  </main>
+
+  <div id="disconnected" class="disconnected" role="alert" hidden>
+    <div class="disconnected-card">
+      <strong>本地后台服务已断开</strong>
+      <p>页面保留的是断开前的状态。请重新双击桌面 CourseTrace 快捷方式，再刷新此页面。</p>
+      <button id="reconnectButton" class="button primary" type="button">重新连接</button>
+    </div>
+  </div>
+
+  <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
+    <form id="settingsForm" method="dialog" class="dialog-shell">
+      <header class="dialog-head">
+        <div>
+          <p class="eyebrow">设置</p>
+          <h2 id="settingsTitle">CourseTrace 控制台</h2>
+        </div>
+        <button id="closeSettings" class="icon-button" type="button" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <section class="setting-section">
+          <div class="setting-title">
+            <h3>模型连接</h3>
+            <span id="providerSaved" class="save-state"></span>
+          </div>
+          <p class="setting-help">用 DeepSeek 或任何兼容 OpenAI Chat Completions 的接口生成总结。只在需要整理新课时调用，不会随轮询请求模型。</p>
+          <div class="field-grid">
+            <label class="field wide" for="baseUrlInput"><span>接口地址</span><input id="baseUrlInput" name="baseUrl" type="url" autocomplete="url" placeholder="https://api.deepseek.com" required></label>
+            <label class="field" for="modelInput"><span>模型名</span><input id="modelInput" name="model" type="text" autocomplete="off" placeholder="deepseek-chat" required></label>
+            <label class="field" for="apiKeyInput"><span>API Key</span><input id="apiKeyInput" name="apiKey" type="password" autocomplete="new-password" placeholder="未配置"></label>
+          </div>
+          <p id="keyHint" class="setting-help compact">Key 使用当前 Windows 用户的系统加密保存，页面不会回显明文。</p>
+          <div class="inline-actions">
+            <button id="testProvider" class="button secondary small" type="button">测试连接</button>
+            <button id="saveProvider" class="button primary small" type="button">保存模型配置</button>
+            <span id="providerMessage" class="inline-message" role="status"></span>
+          </div>
+        </section>
+
+        <section class="setting-section">
+          <div class="setting-title"><h3>轮询与稳定性</h3></div>
+          <p class="setting-help">同一浏览器标题连续出现够多次，才会当作稳定课程。默认为 2 次。</p>
+          <label class="field compact-field" for="stablePollsInput"><span>连续确认次数</span><input id="stablePollsInput" type="number" min="1" max="5" step="1"></label>
+          <div class="inline-actions">
+            <button id="saveAdvanced" class="button secondary small" type="button">保存高级设置</button>
+            <span id="advancedMessage" class="inline-message" role="status"></span>
+          </div>
+        </section>
+
+        <section class="setting-section lifecycle-section">
+          <div>
+            <h3>后台服务</h3>
+            <p class="setting-help">关闭标签页不会停止监控。这里退出会先等正在生成的文档完成；未完成任务下次启动继续。</p>
+          </div>
+          <button id="shutdownButton" class="button danger small" type="button">退出后台服务</button>
+        </section>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="deleteDialog" class="delete-dialog" aria-labelledby="deleteTitle" aria-describedby="deleteDescription">
+    <div class="delete-dialog-body">
+      <span class="danger-mark" aria-hidden="true">!</span>
+      <h2 id="deleteTitle">删除这份笔记？</h2>
+      <p id="deleteDescription"></p>
+      <p class="delete-note">会从知识库和磁盘删除这份 Word，重新生成学科手册和课程总览，之后不会因为该视频仍在播放就自动重新整理。DSH 会话、聊天内容以及已经写入的长期记忆不会被删除。</p>
+      <p id="deleteError" class="field-error" role="alert" hidden></p>
+      <div class="delete-actions">
+        <button id="cancelDelete" class="button secondary" type="button">取消</button>
+        <button id="confirmDelete" class="button danger" type="button">确认删除</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
