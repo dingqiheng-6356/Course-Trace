@@ -146,3 +146,34 @@ test('已识别过的当前视频会关联其笔记，知识总结可跟随当�
   assert.equal(observer.current.videoId, 'BV1NOW:1')
   assert.equal(observer.lastResult.message, '正在查看这个视频已有的笔记')
 })
+
+test('同一 BV 切到下一分 P 时会用新页码重新确认，不会沿用上一节的笔记', async (t) => {
+  const base = tempRoot('observer-lesson')
+  const config = resolveConfig({ dataDir: join(base, 'data'), libraryDir: join(base, '库'), observationEnabled: false, transcription: 'off' })
+  const store = new TraceStore(join(config.dataDir, 'coursetrace.db'))
+  const title = '《线性代数》教学视频 3.0版'
+  // 第一节已经识别并完成后，第二节必须仍能进入稳定确认和接受流程。
+  store.insertVideo({ id: 'BV1LESSON:1101', bvid: 'BV1LESSON', cid: '1101', page: 1, part: '1.1 行列式引入', title, status: 'delivered' })
+  store.insertSignal({ key: 'bv:BV1LESSON:1', status: 'queued', videoId: 'BV1LESSON:1101', createdAt: Date.now() })
+  let accepted = null
+  const observer = new ForegroundObserver({
+    service: {
+      setObservation() {},
+      async acceptSignal(signal) {
+        accepted = signal
+        return { status: 'queued', videoId: 'BV1LESSON:1102', page: 2, part: '1.2 n阶行列式' }
+      },
+    },
+    store, config,
+    pollForeground: async () => ({ proc: '哔哩哔哩', title, url: 'https://www.bilibili.com/video/BV1LESSON/?p=2', bvid: 'BV1LESSON', page: 2 }),
+  })
+  t.after(() => { observer.stop(); store.close(); removeTemp(base) })
+  observer.stablePolls = 1
+  const result = await observer.runOnce('manual')
+  assert.equal(result.status, 'queued')
+  assert.equal(accepted.page, 2)
+  assert.equal(observer.current.page, 2)
+  assert.equal(observer.current.part, '1.2 n阶行列式')
+  assert.equal(observer.current.videoId, 'BV1LESSON:1102')
+  assert.equal(observer.lastResult.kind, 'queued')
+})

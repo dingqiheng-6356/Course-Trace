@@ -306,7 +306,8 @@ def render_video(doc, data):
     note = data.get("note") or {}
     doc.add_heading(data.get("title") or video.get("title") or "视频知识笔记", level=0)
     p = para(doc, f"学科：{subject.get('name') or '未分类'}  ·  课程时间：{video.get('date') or '—'}", size=10, color=BLUE)
-    add_meta(doc, [("UP 主", video.get("author")), ("时长", video.get("duration")), ("BV", video.get("bvid")), ("分 P", video.get("page"))])
+    lesson = " · ".join(str(x) for x in (video.get("page"), video.get("part")) if x)
+    add_meta(doc, [("UP 主", video.get("author")), ("时长", video.get("duration")), ("BV", video.get("bvid")), ("分 P", lesson)])
     if video.get("url"):
         add_hyperlink(doc.add_paragraph(), video["url"])
     if note.get("summary"):
@@ -356,7 +357,10 @@ def render_section(doc, data):
     video = data.get("video") or {}
     section = data.get("section") or {}
     doc.add_heading(data.get("title") or section.get("title") or "知识点笔记", level=0)
-    para(doc, f"{subject.get('name') or '未分类'}  ·  《{video.get('title') or '课程'}》第 {data.get('index', 0) + 1} / {data.get('total', 1)} 个知识点", size=10, color=BLUE)
+    course_label = f"《{video.get('title') or '课程'}》"
+    if video.get("part"):
+        course_label += f" · {video['part']}"
+    para(doc, f"{subject.get('name') or '未分类'}  ·  {course_label} 第 {data.get('index', 0) + 1} / {data.get('total', 1)} 个知识点", size=10, color=BLUE)
     add_meta(doc, [("UP 主", video.get("author")), ("时长", video.get("duration")), ("课程日期", video.get("date"))])
     if video.get("url"):
         add_hyperlink(doc.add_paragraph(), video["url"])

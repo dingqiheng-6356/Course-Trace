@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chooseSummaryTarget } from '../public/summary-select.js'
+import { chooseSummaryTarget, lessonDisplayTitle } from '../public/summary-select.js'
 
 test('知识总结跟随正在看的视频，不用上一篇笔记顶替当前课程', () => {
   const current = { matched: true, title: '什么是模拟信号？数字信号？', videoId: null }
@@ -15,4 +15,12 @@ test('知识总结跟随正在看的视频，不用上一篇笔记顶替当前�
   // 不在看课程时，才回退到知识库最近的一篇。
   assert.deepEqual(chooseSummaryTarget({ current: { matched: false }, latestNoteId: 'old-bfs' }), { kind: 'note', videoId: 'old-bfs' })
   assert.deepEqual(chooseSummaryTarget({ current: { matched: false }, latestNoteId: null }), { kind: 'empty' })
+  assert.deepEqual(
+    chooseSummaryTarget({ current: { matched: true, title: '线性代数', part: '1.2 n阶行列式' }, latestNoteId: 'old-lesson' }),
+    { kind: 'pending-current', title: '线性代数 · 1.2 n阶行列式' },
+  )
+  assert.equal(lessonDisplayTitle('线性代数', '1.2 n阶行列式'), '线性代数 · 1.2 n阶行列式')
+  assert.equal(lessonDisplayTitle('线性代数', ''), '线性代数')
+  assert.equal(lessonDisplayTitle('1.2 n阶行列式', '1.2 n阶行列式'), '1.2 n阶行列式')
+  assert.equal(lessonDisplayTitle('线性代数 · 1.2 n阶行列式', '1.2 n阶行列式'), '线性代数 · 1.2 n阶行列式')
 })

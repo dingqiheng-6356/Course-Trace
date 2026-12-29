@@ -37,6 +37,14 @@ test('B 站地址和分 P 身份解析、标题清洗与前台信号', () => {
   const clientHome = parseForeground('TITLE=哔哩哔哩 (゜-゜)つロ 干杯~-bilibili\nPROC=哔哩哔哩\nURL=\nBVID=BV1Vp411o7aC\nCANDIDATES=[]\n')
   assert.equal(selectSignalFromObservation(clientHome, 4), null)
   assert.match(FOREGROUND_PS1, /Open player window/)
+  // 客户端历史会标记当前播放的 uuid；必须把 bvid + 分 P 一起带入信号，
+  // 不能把同一 BV 的第二节课当成第一节课的重复信号静默掉。
+  const clientLesson = parseForeground('TITLE=线性代数\nPROC=哔哩哔哩\nURL=\nBVID=BV1Vp411o7aC\nPAGE=2\nCANDIDATES=[{"proc":"哔哩哔哩","title":"线性代数","bvid":"BV1Vp411o7aC","page":2}]\n')
+  const lessonSignal = signalFromObservation(clientLesson, 4)
+  assert.equal(lessonSignal.page, 2)
+  assert.equal(lessonSignal.url, 'https://www.bilibili.com/video/BV1Vp411o7aC/?p=2')
+  assert.equal(observationKey(lessonSignal), 'bv:BV1Vp411o7aC:2')
+  assert.equal(selectSignalFromObservation(clientLesson, 4).page, 2)
 })
 
 test('分屏候选直接枚举所有可见顶层窗口，不依赖单个进程主窗口', () => {
@@ -149,6 +157,7 @@ test('新视频建资料，重复或非课程静默；已有学科更新同一�
   assert.match(text, /依赖数组/)
   assert.match(text, /弹幕与评论在关注什么/)
   assert.doesNotMatch(text, /```|mermaid/i)
+  assert.match(text, /React Hooks 实战 · 基础/, 'Word 标题要标明当前分 P，不能只写整门课程名')
   assert.equal(env.store.getSession(first.videoId)?.status || 'none', 'none') // 测试注入的是交付替身
 
   const duplicate = await env.service.acceptSignal({ bvid: 'BV1TEST', page: 2, title: 'React Hooks 实战' })

@@ -1,4 +1,4 @@
-import { chooseSummaryTarget } from './summary-select.js'
+import { chooseSummaryTarget, lessonDisplayTitle } from './summary-select.js'
 
 const $ = (selector) => document.querySelector(selector)
 const STAGES = [
@@ -140,7 +140,13 @@ function acceptState(next) {
   appState = next
   // 开始看另一个已识别过的视频时，让知识总结跟随当前视频，而不是留在上一篇笔记。
   const nextCurrent = next.observer?.current || {}
-  const currentCourseChanged = nextCurrent.matched && nextCurrent.title && (!previousCurrent.matched || nextCurrent.title !== previousCurrent.title || (nextCurrent.videoId || null) !== (previousCurrent.videoId || null))
+  const currentCourseChanged = nextCurrent.matched && nextCurrent.title && (
+    !previousCurrent.matched
+    || nextCurrent.title !== previousCurrent.title
+    || (nextCurrent.videoId || null) !== (previousCurrent.videoId || null)
+    || (nextCurrent.page || null) !== (previousCurrent.page || null)
+    || (nextCurrent.part || '') !== (previousCurrent.part || '')
+  )
   if (currentCourseChanged) selectedVideoId = null
   if (next.live) acceptLive(next.live)
   else if (liveDraft && next.progress?.videoId !== liveDraft.videoId) liveDraft = null
@@ -348,10 +354,11 @@ function renderPolling() {
     stable.hidden = true
     obsCard.classList.remove('is-matched')
   } else if (current.matched && current.title) {
-    $('#observationKind').textContent = current.bvid
-      ? '已识别 B 站视频 · 地址命中'
+    $('#observationKind').textContent = (current.bvid
+      ? '已识别 B 站视频' + (current.page ? ` · 第 ${current.page} P` : '')
       : current.source === 'bilibili-client-title' ? '已识别 B 站视频 · 客户端窗口' : '已识别 B 站视频 · 标题候选'
-    $('#observationTitle').textContent = current.title
+    )
+    $('#observationTitle').textContent = lessonDisplayTitle(current.title, current.part)
     $('#observationUrl').textContent = current.url || `BV ${current.bvid || ''}${current.page ? ` · 分 P ${current.page}` : ''}`
     const known = observer.lastResult?.kind === 'already_known' || observer.lastResult?.kind === 'duplicate'
     stable.hidden = known
@@ -569,7 +576,7 @@ function renderProgress(job) {
   else if (job.state === 'failed') message = job.error || progress?.message || '处理失败。'
   else if (job.state === 'processing' && !progress) message = '后台正在处理这门课程。'
   $('#progressSubject').textContent = progress?.subject || job.subject || (appState.provider?.ready ? (waitingForModel ? '等待模型' : '正在识别学科') : '等待模型')
-  $('#progressTitle').textContent = job.title || '正在准备课程'
+  $('#progressTitle').textContent = lessonDisplayTitle(job.title, job.part) || '正在准备课程'
   $('#progressMessage').textContent = message
   elapsedStart = progress?.startedAt || job.createdAt || job.updatedAt
   let badgeText = '正在总结', badgeClass = 'badge is-busy'
@@ -620,7 +627,7 @@ function renderNote(value) {
   $('#noteSubject').textContent = value.subject?.name || '未分类'
   const metaBits = [meta.author, meta.duration, meta.date].filter(Boolean)
   $('#noteMeta').textContent = metaBits.join(' · ')
-  $('#noteTitle').textContent = value.title || meta.title || '视频知识笔记'
+  $('#noteTitle').textContent = lessonDisplayTitle(value.title || meta.title, meta.part) || '视频知识笔记'
   const liveForNote = liveDraft && liveDraft.videoId === value.videoId ? liveDraft : null
   const finalVersion = Boolean(n.finalVersion || (n.sections || []).some((section) => (section.extensions || []).length))
   const revisingNow = liveForNote && ['revised', 'finalizing'].includes(liveForNote.status)
@@ -748,16 +755,17 @@ function renderLibrary() {
   $('#libraryEmpty').hidden = shown.length > 0
   $('#libraryTitle').textContent = shown.length ? `最近整理的笔记 · ${shown.length}` : '最近整理的笔记'
   for (const n of shown) {
+    const displayTitle = lessonDisplayTitle(n.title, n.part) || '未命名课程'
     const card = el('article', 'note-card' + ((selectedVideoId || appState.latestNoteId) === n.videoId ? ' is-selected' : ''))
     const openButton = el('button', 'note-open')
     openButton.type = 'button'
     openButton.setAttribute('aria-pressed', String((selectedVideoId || appState.latestNoteId) === n.videoId))
-    openButton.setAttribute('aria-label', `查看笔记：${n.title || '未命名课程'}`)
+    openButton.setAttribute('aria-label', `查看笔记：${displayTitle}`)
     const meta = el('div', 'card-meta')
     meta.append(el('span', '', n.subject || '未分类'))
     meta.append(el('span', '', shortDate(n.createdAt)))
     openButton.append(meta)
-    openButton.append(el('h3', '', n.title || '未命名课程'))
+    openButton.append(el('h3', '', displayTitle))
     openButton.append(el('p', '', n.summary || '暂无摘要'))
     const tail = el('span', 'card-tail', '查看笔记 →')
     openButton.append(tail)
@@ -769,7 +777,7 @@ function renderLibrary() {
     })
     const deleteButton = el('button', 'note-delete', '删除')
     deleteButton.type = 'button'
-    deleteButton.setAttribute('aria-label', `删除笔记：${n.title || '未命名课程'}`)
+    deleteButton.setAttribute('aria-label', `删除笔记：${displayTitle}`)
     deleteButton.addEventListener('click', () => askDelete(n))
     card.append(openButton, deleteButton)
     list.append(card)
@@ -980,7 +988,7 @@ async function shutdown() {
 
 function askDelete(entry) {
   pendingDeleteId = entry.videoId
-  $('#deleteTitle').textContent = `删除《${entry.title || '这份笔记'}》？`
+  $('#deleteTitle').textContent = `删除《${lessonDisplayTitle(entry.title, entry.part) || '这份笔记'}》？`
   $('#deleteDescription').textContent = `将删除“${entry.subject || '未分类'}”下的这条学习笔记及其 Word 文件，并重新整理对应学习手册。`
   $('#deleteError').hidden = true
   const dialog = $('#deleteDialog')
