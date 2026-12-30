@@ -102,7 +102,7 @@ export class FakeAnalyzer {
       const videoId = video?.id || `${snapshot.bvid}:${snapshot.cid}`
       onLive({ type: 'part-start', videoId, index: 0, total: 1, startMs: 0, endMs: 60000 })
       onLive({ type: 'delta', videoId, index: 0, delta: '主题：实时草稿\n视频要点：- 先跟住讲解。' })
-      onLive({ type: 'delta', videoId, index: 0, delta: '\n拓展讲解（非讲师原话）：\n解释：结合本段的 Hook，补充状态与副作用的区别。\n优点与适用：让状态逻辑可以复用。\n做法：把状态和副作用放进 Hook 再在组件中调用。' })
+      onLive({ type: 'delta', videoId, index: 0, delta: '\n拓展讲解（非讲师原话）：\n把 Hook 想成“把状态装进组件自己的小盒子”：状态和修改它的逻辑待在一起，就能在别的组件里复用。' })
       onLive({ type: 'part-done', videoId, index: 0 })
       onLive({ type: 'finalizing', videoId, message: '正在修订终版' })
     }
@@ -115,7 +115,27 @@ export class FakeAnalyzer {
         sections: [{
           title: '核心知识',
           points: [{ text: t ? t.text : '视频简介给出了本课的学习范围。', evidenceIds: [t?.id || evidence[0].id] }],
-          extensions: [{ title: '和实际代码连起来', text: t ? '结合视频里的 Hooks 要点，可以把它和组件状态的生命周期联系起来。' : '结合简介给出的范围，可以把它和学习目标清单联系起来。', advantages: ['让状态逻辑可以跨组件复用。'], howTo: ['把状态和副作用放进 Hook，再在组件中调用。'], example: '用 useTimer 封装计时逻辑。', evidenceIds: [focus] }],
+          extensions: [{
+            title: '把 Hook 想成状态的小盒子',
+            body: t
+              ? [
+                  '结合视频里的 Hooks 要点，可以把 Hook 想成“把状态装进组件自己的小盒子”。',
+                  '',
+                  '### 为什么更容易复用',
+                  '- 状态和修改它的逻辑待在同一个函数里。',
+                  '- 多个组件各自调用 Hook，各自持有独立的状态。',
+                  '',
+                  '```js',
+                  'const MemoChild = memo(Child)',
+                  '```',
+                  '',
+                  '| 比较 | Object.is 结果 |',
+                  '| --- | --- |',
+                  '| 基本类型的值 | 相等 |',
+                ].join('\n')
+              : '结合简介给出的学习范围，可以把它想成一张先看目标、再决定路线的地图。',
+            evidenceIds: [focus],
+          }],
         }],
         pitfalls: [{ text: '不要脱离依赖数组讨论 effect 的重新执行。', evidenceIds: [t?.id || evidence[0].id] }],
         audienceInsights: d ? [{ text: '观众在追问 effect 清理函数与依赖数组的关系。', evidenceIds: [d.id] }] : [],

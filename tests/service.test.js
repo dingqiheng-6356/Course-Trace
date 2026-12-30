@@ -125,8 +125,8 @@ test('笔记校验只保留真实证据；观众观点不能引用讲师证据',
       title: '主题',
       points: [{ text: '有效点', aside: '一句克制的补充', evidenceIds: ['T1', 'NOPE'] }, { text: '假引用', evidenceIds: ['NOPE'] }],
       extensions: [
-        { title: '连到实际场景', text: '结合视频里的“有效点”，可以把它放到实际场景中理解。', advantages: ['能说明这个知识点在实践中的用处。'], howTo: ['先找出视频里的条件，再代入一个实际场景。'], example: '用邮件提醒说明条件触发。', evidenceIds: ['T1'] },
-        { title: '假来源', text: '不能保留的拓展。', evidenceIds: ['NOPE'] },
+        { title: '用实际场景理解', body: '结合视频里的“有效点”，可以把它放到实际场景中理解。\n\n### 先看一个场景\n- 先把条件写下来。\n- 再把动作和结果对应起来。', evidenceIds: ['T1'] },
+        { title: '假来源', body: '不能保留的拓展。', evidenceIds: ['NOPE'] },
       ],
     }],
     pitfalls: [{ text: '易错', evidenceIds: ['M1'] }],
@@ -138,8 +138,8 @@ test('笔记校验只保留真实证据；观众观点不能引用讲师证据',
   assert.equal(note.sections[0].points.length, 1)
   assert.equal(note.sections[0].extensions.length, 1)
   assert.deepEqual(note.sections[0].extensions[0].evidenceIds, ['T1'])
-  assert.equal(note.sections[0].extensions[0].advantages.length, 1)
-  assert.equal(note.sections[0].extensions[0].howTo.length, 1)
+  assert.match(note.sections[0].extensions[0].body, /### 先看一个场景/)
+  assert.equal(note.sections[0].extensions[0].advantages, undefined)
   assert.deepEqual(note.audienceInsights[0].evidenceIds, ['D1'])
   assert.equal(note.audienceInsights.length, 1)
 })
@@ -299,9 +299,10 @@ test('实时草稿逐段写入，完整讲解后标记终版修订，拓展写�
   const videoDoc = env.store.getDocument(`video:${accepted.videoId}`)
   const text = readDocxText(videoDoc.path)
   assert.match(text, /拓展讲解（结合视频知识点 · AI 补充，非讲师原话）/)
-  assert.match(text, /和实际代码连起来/)
-  assert.match(text, /它是什么：/)
-  assert.match(text, /优点与适用：/)
-  assert.match(text, /怎么做：/)
+  assert.match(text, /把 Hook 想成状态的小盒子/)
+  assert.match(text, /为什么更容易复用/)
+  assert.match(text, /状态和修改它的逻辑待在同一个函数里/)
+  assert.match(text, /const MemoChild = memo\(Child\)/)
+  assert.match(text, /基本类型的值/)
   assert.doesNotMatch(text, /转写/)
 })

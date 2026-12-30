@@ -55,7 +55,7 @@ test('实时草稿按段流式输出，提示终版修订并带出与视频结�
   let seenPrompt = ''
   analyzer.complete = async ({ prompt, onDelta }) => {
     seenPrompt = prompt
-    const pieces = ['主题：Hook 与状态复用\n视频要点：\n- Hook 复用状态逻辑。（00:12）', '\n拓展讲解（非讲师原话）：\n解释：结合 Hook 的状态复用，可以联系组件生命周期。\n优点与适用：减少重复逻辑。\n做法：1) 抽离状态 2) 在组件中调用。']
+    const pieces = ['主题：Hook 与状态复用\n视频要点：\n- Hook 复用状态逻辑。（00:12）', '\n拓展讲解（非讲师原话）：\n把 Hook 想成“把状态装进组件的小盒子”：结合 Hook 的状态复用，它让状态和读写逻辑待在一起；也更容易像处理普通函数那样做测试。']
     for (const piece of pieces) onDelta?.(piece)
     return pieces.join('')
   }
@@ -65,8 +65,8 @@ test('实时草稿按段流式输出，提示终版修订并带出与视频结�
   assert.match(seenPrompt, /只总结本段已经出现的内容/)
   assert.match(seenPrompt, /修正：/)
   assert.match(seenPrompt, /拓展讲解（非讲师原话）/)
-  assert.match(seenPrompt, /优点与适用/)
-  assert.match(seenPrompt, /做法/)
+  assert.match(seenPrompt, /自由选择展开方式/)
+  assert.match(seenPrompt, /不必固定栏目/)
   assert.match(deltas, /Hook 与状态复用/)
   assert.match(deltas, /结合 Hook 的状态复用/)
   assert.equal(events.find((event) => event.type === 'part-start').index, 0)
@@ -81,7 +81,7 @@ test('实时草稿按段流式输出，提示终版修订并带出与视频结�
     return JSON.stringify({
       summary: '解释 Hook 的状态复用，并把它与组件生命周期联系起来。',
       takeaways: ['Hook 能复用状态逻辑。'],
-      sections: [{ title: 'Hook 与状态复用', points: [{ text: 'Hook 让函数组件复用状态逻辑。', evidenceIds: ['T1'] }], extensions: [{ title: '联系生命周期', text: '结合 Hook 的状态复用，可以联系组件生命周期理解。', advantages: ['复用状态逻辑，不必重复写生命周期代码。'], howTo: ['把状态和副作用放进 Hook 调用，再在组件中使用。'], example: '把计时器逻辑封装成 useTimer。', evidenceIds: ['T1'] }] }],
+      sections: [{ title: 'Hook 与状态复用', points: [{ text: 'Hook 让函数组件复用状态逻辑。', evidenceIds: ['T1'] }], extensions: [{ title: '把状态装进组件自己的小盒子', body: '结合 Hook 的状态复用，可以把它想成把状态装进组件自己的小盒子。\n\n### 为什么更容易复用\n- 状态和读写它的逻辑待在同一个函数里。\n- 每个组件各自调用时，会持有自己的一份状态。', evidenceIds: ['T1'] }] }],
     })
   }
   const final = await analyzer.makeNote({
@@ -91,6 +91,8 @@ test('实时草稿按段流式输出，提示终版修订并带出与视频结�
   assert.match(finalPrompt, /只是待校正的初稿，不是证据/)
   assert.match(finalPrompt, /严格修订/)
   assert.equal(final.sections[0].extensions.length, 1)
+  assert.match(final.sections[0].extensions[0].body, /为什么更容易复用/)
+  assert.equal(final.sections[0].extensions[0].advantages, undefined)
 })
 
 test('较长讲解的分段抽取留有足够输出空间，避免 JSON 被截断', async () => {

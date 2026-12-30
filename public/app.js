@@ -1,4 +1,5 @@
 import { chooseSummaryTarget, lessonDisplayTitle } from './summary-select.js'
+import { parseRichText } from './rich-text.js'
 
 const $ = (selector) => document.querySelector(selector)
 const STAGES = [
@@ -56,6 +57,49 @@ function el(tag, className = '', text = '') {
   if (className) node.className = className
   if (text !== '') node.textContent = text
   return node
+}
+
+function appendRichText(parent, markdown) {
+  for (const block of parseRichText(markdown)) {
+    if (block.type === 'paragraph') {
+      parent.append(el('p', '', block.text))
+    } else if (block.type === 'heading') {
+      parent.append(el(block.level <= 2 ? 'h5' : 'h6', 'rich-heading', block.text))
+    } else if (block.type === 'list') {
+      const list = el(block.ordered ? 'ol' : 'ul', 'extension-list')
+      for (const item of block.items || []) list.append(el('li', '', item))
+      parent.append(list)
+    } else if (block.type === 'code') {
+      const pre = el('pre', 'rich-code')
+      const code = el('code', '', block.text)
+      if (block.language) code.dataset.language = block.language
+      pre.append(code)
+      parent.append(pre)
+    } else if (block.type === 'quote') {
+      parent.append(el('blockquote', '', block.text))
+    } else if (block.type === 'table') {
+      const wrap = el('div', 'rich-table-wrap')
+      const table = el('table', 'rich-table')
+      const head = el('thead')
+      const headRow = el('tr')
+      for (const item of block.headers || []) {
+        const cell = el('th', '', item)
+        cell.scope = 'col'
+        headRow.append(cell)
+      }
+      head.append(headRow)
+      const body = el('tbody')
+      for (const row of block.rows || []) {
+        const tr = el('tr')
+        for (const item of row) tr.append(el('td', '', item))
+        body.append(tr)
+      }
+      table.append(head, body)
+      wrap.append(table)
+      parent.append(wrap)
+    }
+  }
+  return parent
 }
 
 function formatClock(ms) {
@@ -685,7 +729,11 @@ function renderNote(value) {
       extensionBox.append(el('span', 'extension-label', '拓展讲解 · 结合视频知识点（AI 补充，非讲师原话）'))
       for (const extension of section.extensions) {
         if (extension.title) extensionBox.append(el('h4', '', extension.title))
-        if (extension.text) {
+        if (extension.body) {
+          const body = el('div', 'extension-body')
+          appendRichText(body, extension.body)
+          extensionBox.append(body)
+        } else if (extension.text) {
           const block = el('div', 'extension-block')
           block.append(el('strong', 'extension-key', '它是什么'))
           block.append(el('p', '', extension.text))

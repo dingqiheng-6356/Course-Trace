@@ -214,6 +214,146 @@ def add_point(doc, item, style="List Bullet"):
         set_font(extra, size=9.2, color=MUTED, italic=True)
 
 
+def plain_inline(value):
+    text = str(value or "")
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"__(.+?)__", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    return text.strip()
+
+
+def split_table_row(line):
+    value = str(line or "").strip()
+    if value.startswith("|"):
+        value = value[1:]
+    if value.endswith("|"):
+        value = value[:-1]
+    return [plain_inline(cell.strip()) for cell in value.split("|")]
+
+
+def is_table_separator(line):
+    value = str(line or "").strip()
+    return "|" in value and "-" in value and bool(re.fullmatch(r"[|\s:-]+", value))
+
+
+def is_rich_block_start(lines, index):
+    line = lines[index] if index < len(lines) else ""
+    if not line.strip():
+        return True
+    if re.match(r"^\s{0,3}(```|#{2,4}\s|[-*+]\s+|\d+[.)]\s+|>\s?)", line):
+        return True
+    return "|" in line and is_table_separator(lines[index + 1] if index + 1 < len(lines) else "")
+
+
+def parse_rich_text(markdown):
+    lines = str(markdown or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            continue
+        fence = re.match(r"^\s{0,3}```([\w.+#-]*)\s*$", line)
+        if fence:
+            index += 1
+            code = []
+            while index < len(lines) and not re.match(r"^\s{0,3}```\s*$", lines[index]):
+                code.append(lines[index])
+                index += 1
+            if index < len(lines):
+                index += 1
+            blocks.append({"type": "code", "language": fence.group(1) or "", "text": "\n".join(code)})
+            continue
+        heading = re.match(r"^\s{0,3}(#{2,4})\s+(.+?)\s*$", line)
+        if heading:
+            blocks.append({"type": "heading", "level": len(heading.group(1)), "text": plain_inline(heading.group(2))})
+            index += 1
+            continue
+        next_line = lines[index + 1] if index + 1 < len(lines) else ""
+        if "|" in line and is_table_separator(next_line):
+            headers = split_table_row(line)
+            if len(headers) >= 2:
+                index += 2
+                rows = []
+                while index < len(lines) and lines[index].strip() and "|" in lines[index]:
+                    cells = split_table_row(lines[index])
+                    rows.append([cells[i] if i < len(cells) else "" for i in range(len(headers))])
+                    index += 1
+                blocks.append({"type": "table", "headers": headers, "rows": rows})
+                continue
+        unordered = re.match(r"^\s{0,3}[-*+]\s+(.+)$", line)
+        if unordered:
+            items = []
+            while index < len(lines):
+                item = re.match(r"^\s{0,3}[-*+]\s+(.+)$", lines[index])
+                if not item:
+                    break
+                items.append(plain_inline(item.group(1)))
+                index += 1
+            blocks.append({"type": "list", "ordered": False, "items": items})
+            continue
+        ordered = re.match(r"^\s{0,3}\d+[.)]\s+(.+)$", line)
+        if ordered:
+            items = []
+            while index < len(lines):
+                item = re.match(r"^\s{0,3}\d+[.)]\s+(.+)$", lines[index])
+                if not item:
+                    break
+                items.append(plain_inline(item.group(1)))
+                index += 1
+            blocks.append({"type": "list", "ordered": True, "items": items})
+            continue
+        if re.match(r"^\s{0,3}>\s?", line):
+            quote = []
+            while index < len(lines) and re.match(r"^\s{0,3}>\s?", lines[index]):
+                quote.append(plain_inline(re.sub(r"^\s{0,3}>\s?", "", lines[index])))
+                index += 1
+            blocks.append({"type": "quote", "text": "\n".join(quote)})
+            continue
+        paragraph = []
+        while index < len(lines) and not is_rich_block_start(lines, index):
+            paragraph.append(plain_inline(lines[index]))
+            index += 1
+        if paragraph:
+            blocks.append({"type": "paragraph", "text": "\n".join(paragraph)})
+        else:
+            index += 1
+    return blocks
+
+
+def add_rich_text(doc, markdown):
+    for block in parse_rich_text(markdown):
+        if block["type"] == "paragraph":
+            p = doc.add_paragraph()
+            set_font(p.add_run(block["text"]), size=9.8)
+        elif block["type"] == "heading":
+            doc.add_heading(block["text"], level=3 if block["level"] <= 2 else 4)
+        elif block["type"] == "list":
+            for i, item in enumerate(block["items"], 1):
+                p = doc.add_paragraph(style="List Bullet") if not block["ordered"] else doc.add_paragraph()
+                if block["ordered"]:
+                    p.paragraph_format.left_indent = Cm(0.6)
+                    item = f"{i}. {item}"
+                set_font(p.add_run(item), size=9.6)
+        elif block["type"] == "code":
+            p = doc.add_paragraph()
+            p.paragraph_format.left_indent = Cm(0.3)
+            p_pr = p._p.get_or_add_pPr()
+            shd = OxmlElement("w:shd")
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:fill"), "EDF4EB")
+            p_pr.append(shd)
+            set_font(p.add_run(block["text"]), "Consolas", "微软雅黑", 8.8)
+        elif block["type"] == "quote":
+            p = doc.add_paragraph()
+            p.paragraph_format.left_indent = Cm(0.45)
+            set_font(p.add_run("▎ " + block["text"]), size=9.5, color=MUTED, italic=True)
+        elif block["type"] == "table":
+            columns = len(block["headers"])
+            table(doc, block["headers"], block["rows"], widths=[max(2.0, 16.5 / columns)] * columns)
+
+
 def add_extension(doc, item):
     p = doc.add_paragraph()
     label = p.add_run("拓展讲解（结合视频知识点 · AI 补充，非讲师原话）")
@@ -221,6 +361,10 @@ def add_extension(doc, item):
     if item.get("title"):
         title = p.add_run("  " + str(item["title"]))
         set_font(title, size=10, bold=True)
+    if item.get("body"):
+        add_rich_text(doc, item["body"])
+        return
+    # 旧笔记没有 body，继续按原来的固定栏目渲染；新笔记不会生成这些栏目。
     if item.get("text"):
         q = doc.add_paragraph()
         key = q.add_run("它是什么：")
@@ -374,7 +518,7 @@ def render_section(doc, data):
     if coverage.get("note"):
         doc.add_heading("资料覆盖", level=2)
         para(doc, coverage["note"], size=9, color=MUTED, italic=True)
-    para(doc, "说明：正文先概括视频讲解；“补充”和“拓展讲解”是明确标注的延伸，不代表讲师原话；拓展会点明它结合的视频知识点，并补充解释、优点与适用、做法。", size=8.5, color=MUTED)
+    para(doc, "说明：正文先概括视频讲解；“补充”和“拓展讲解”是明确标注的延伸，不代表讲师原话；拓展会点明它结合的视频知识点，并按内容选择最自然的讲法。", size=8.5, color=MUTED)
 
 
 def render_handbook(doc, data):

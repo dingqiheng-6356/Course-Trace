@@ -76,10 +76,9 @@ try {
   if (await evaluate(`document.querySelectorAll('.section-extension').length`) < 1) throw new Error('终版笔记没有显示与视频知识点结合的拓展')
   const noteWords = await evaluate(`document.querySelector('#notePreview').innerText`)
   if (/转写|字幕/.test(noteWords)) throw new Error('笔记正文里仍出现了机器转写/字幕字样')
-  const extensionWords = await evaluate(`document.querySelector('.section-extension')?.innerText || ''`)
-  for (const label of ['它是什么', '优点与适用', '怎么做']) {
-    if (!extensionWords.includes(label)) throw new Error('拓展讲解缺少板块：' + label)
-  }
+  const extensionInfo = await evaluate(`(() => { const b=document.querySelector('.section-extension .extension-body'); return { body:b?.innerText || '', structured:Boolean(document.querySelector('.section-extension .extension-body .rich-heading, .section-extension .extension-body .extension-list, .section-extension .extension-body .rich-code')), legacy:Boolean(document.querySelector('.section-extension .extension-key')) } })()`)
+  if (extensionInfo.body.trim().length < 40 || !extensionInfo.structured) throw new Error('拓展讲解没有渲染为自由组织的讲解正文')
+  if (extensionInfo.legacy) throw new Error('这条笔记的拓展讲解仍在使用旧的固定栏目')
   // 只验证删除弹窗和取消，真实删除行为由隔离的运行时测试覆盖，绝不删用户的笔记。
   await evaluate(`document.querySelector('.note-delete').click()`)
   await sleep(150)

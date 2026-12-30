@@ -177,7 +177,7 @@ test('脱离 DSH 的完整链路：API 模型 + 假 B 站资料 → Word → 实
     else content = JSON.stringify({
       summary: '本课讲解 React Hooks 的状态逻辑与依赖数组。',
       takeaways: ['Hook 让函数组件可以复用状态逻辑。', '依赖数组决定 effect 何时重新执行。'],
-      keywords: ['React Hooks', '依赖数组'], sections: [{ title: 'Hooks 基础', points: [{ text: 'Hook 让组件复用状态逻辑。', evidenceIds: ['T1'] }], extensions: [{ title: '联系生命周期', text: '结合 Hook 的状态复用，可以联系组件生命周期理解。', advantages: ['让状态逻辑可以复用。'], howTo: ['把状态和副作用放进 Hook 再在组件中调用。'], example: '用 useTimer 封装计时逻辑。', evidenceIds: ['T1'] }] }],
+      keywords: ['React Hooks', '依赖数组'], sections: [{ title: 'Hooks 基础', points: [{ text: 'Hook 让组件复用状态逻辑。', evidenceIds: ['T1'] }], extensions: [{ title: '把状态装进组件的小盒子', body: '结合 Hook 的状态复用，可以把 Hook 想成装状态的小盒子。\n\n- 状态和读写它的逻辑待在一起。\n- 每个组件调用时都持有自己的一份状态。', evidenceIds: ['T1'] }] }],
       pitfalls: [], audienceInsights: [{ text: '观众在讨论依赖数组的作用。', evidenceIds: ['D1'] }],
       reviewQuestions: [{ question: '依赖数组决定什么？', answer: '决定 effect 何时重新执行。' }],
     })
