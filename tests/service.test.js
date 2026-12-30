@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { makeService, removeTemp, readDocxText } from './helpers.js'
+import { FakeBili, makeService, removeTemp, readDocxText } from './helpers.js'
 import { parseBvUrl, titleSimilarity, cleanTitle } from '../lib/util.js'
 import { FOREGROUND_PS1, observationKey, parseForeground, signalFromObservation, selectSignalFromObservation } from '../lib/foreground.js'
 import { validateNote, buildEvidence } from '../lib/evidence.js'
@@ -45,6 +45,45 @@ test('B 站地址和分 P 身份解析、标题清洗与前台信号', () => {
   assert.equal(lessonSignal.url, 'https://www.bilibili.com/video/BV1Vp411o7aC/?p=2')
   assert.equal(observationKey(lessonSignal), 'bv:BV1Vp411o7aC:2')
   assert.equal(selectSignalFromObservation(clientLesson, 4).page, 2)
+})
+
+test('没有字幕且音频转写失败时，任务应重试而不是生成仅凭简介的笔记', async (t) => {
+  const bili = new FakeBili()
+  bili.rows.set('BV5TEST', {
+    bvid: 'BV5TEST', aid: 505, title: 'React.memo props 比较机制', desc: '本节讲解 React.memo 如何比较 props，以及对象和数组引用比较的区别。', owner: '黑马老师',
+    pages: [{ cid: '5501', page: 1, part: 'React.memo', durationSec: 720 }], sub: [],
+  })
+  const env = await makeService({ bili })
+  t.after(() => { env.service.stop(); env.store.close(); removeTemp(env.base) })
+  env.service.transcriber = async () => { throw new Error('音频下载连续 3 次失败：SSL EOF') }
+  const queued = await env.service.acceptSignal({ url: 'https://www.bilibili.com/video/BV5TEST/' })
+  assert.equal(queued.status, 'queued')
+  await env.service.tick()
+  const job = env.store.getJob(queued.videoId)
+  assert.equal(job.state, 'retry', '音频失败应是可重试错误，不能当作转写成功')
+  assert.match(job.error, /没有公开字幕/)
+  assert.match(job.error, /SSL EOF/)
+  assert.equal(env.store.getNote(queued.videoId), null, '不能留下仅有简介的假终版')
+})
+
+test('没有字幕时使用本地音频转写文本，并把 ASR 证据写入终版笔记', async (t) => {
+  const bili = new FakeBili()
+  bili.rows.set('BV6TEST', {
+    bvid: 'BV6TEST', aid: 606, title: 'React.memo props 比较机制', desc: '本节介绍 React.memo 的 props 比较。', owner: '黑马老师',
+    pages: [{ cid: '6601', page: 1, part: 'React.memo', durationSec: 720 }], sub: [],
+  })
+  const env = await makeService({ bili })
+  t.after(() => { env.service.stop(); env.store.close(); removeTemp(env.base) })
+  env.service.transcriber = async () => [{ fromMs: 0, toMs: 3000, text: 'React.memo 会用 Object.is 比较新旧 props。', origin: 'asr' }]
+  const queued = await env.service.acceptSignal({ url: 'https://www.bilibili.com/video/BV6TEST/' })
+  await env.service.tick()
+  assert.equal(env.store.getJob(queued.videoId).state, 'done')
+  const video = env.store.getVideo(queued.videoId)
+  assert.equal(video.coverage.transcriptAvailable, true)
+  assert.equal(video.coverage.transcriptSource, 'local-asr')
+  const note = env.store.getNote(queued.videoId)
+  assert.ok(note.note.sections.length > 0)
+  assert.match(JSON.stringify(note.evidence), /React\.memo 会用 Object\.is 比较新旧 props/)
 })
 
 test('分屏候选直接枚举所有可见顶层窗口，不依赖单个进程主窗口', () => {

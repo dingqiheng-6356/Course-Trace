@@ -64,7 +64,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\setup_asr.ps1 -P
 
 脚本会把 faster-whisper、yt-dlp 和 imageio-ffmpeg 安装到 `.runtime\asr`。第一次转写时会把 faster-whisper `small` 模型（数百 MB）下载到 `data\models`。
 
-本地转写会临时取得公开可访问的音频，转写完成后删除临时音频。没有讲解正文时，笔记会明确标注资料覆盖不足，只生成基于现有资料的初步知识地图。可通过运行时配置项 `transcription` 设置为 `off` 完全关闭转写。
+没有公开字幕时，默认从视频声音在本机转写，不把音频上传到第三方。下载网络抖动会退避重试；音频下载或转写失败会让任务保持可重试状态，不会悄悄生成只凭简介的终版。只有音频确实没有语音，或本机未安装本地转写依赖时，才会按已有资料生成明确标注覆盖不足的初步知识地图。重新整理旧笔记时，如果旧快照没有讲解正文，也会重新从音频补齐。可通过运行时配置项 `transcription` 设置为 `off` 完全关闭转写。
 
 ## DSH 联动（可选）
 

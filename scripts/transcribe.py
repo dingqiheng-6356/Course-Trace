@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,8 +52,13 @@ def main():
             "format": "bestaudio/best",
             "outtmpl": str(tmp / "audio.%(ext)s"),
             "restrictfilenames": True,
-            "retries": 2,
-            "socket_timeout": 30,
+            # B 站 CDN 的 TLS 握手偶发 EOF/超时。只依赖 yt-dlp 自带的短重试时，
+            # 一次抖动就会让整节课退回“仅简介”的初步地图；这里在外层重启整个
+            # 音频提取流程，并用退避给网络恢复留出时间。
+            "retries": 5,
+            "fragment_retries": 5,
+            "extractor_retries": 3,
+            "socket_timeout": 45,
             "http_headers": {
                 "Referer": "https://www.bilibili.com/",
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
@@ -66,12 +72,30 @@ def main():
             pass
         url = snap.get("url") or ("https://www.bilibili.com/video/" + str(snap.get("bvid")) + "/?p=" + str(snap.get("page") or 1))
         log(f"fetch audio for {url}")
-        with YoutubeDL(opts) as ydl:
-            ydl.extract_info(url, download=True)
-        candidates = [p for p in glob.glob(str(tmp / "audio.*")) if not p.endswith(".part")]
-        if not candidates:
-            raise RuntimeError("yt-dlp 没有产出音频文件")
-        audio = max(candidates, key=os.path.getsize)
+        audio = ""
+        last_download_error = None
+        for attempt in range(1, 4):
+            try:
+                log(f"audio fetch attempt {attempt}/3")
+                with YoutubeDL(opts) as ydl:
+                    ydl.extract_info(url, download=True)
+                candidates = [p for p in glob.glob(str(tmp / "audio.*")) if not p.endswith(".part")]
+                if not candidates:
+                    raise RuntimeError("yt-dlp 没有产出音频文件")
+                audio = max(candidates, key=os.path.getsize)
+                break
+            except Exception as exc:
+                last_download_error = exc
+                log(f"audio fetch attempt {attempt} failed: {type(exc).__name__}: {exc}")
+                for leftover in glob.glob(str(tmp / "audio.*")):
+                    try:
+                        os.remove(leftover)
+                    except OSError:
+                        pass
+                if attempt < 3:
+                    time.sleep(2 * attempt)
+        if not audio:
+            raise RuntimeError(f"音频下载连续 3 次失败：{last_download_error}")
         log(f"audio ready: {Path(audio).stat().st_size} bytes")
         from faster_whisper import WhisperModel
 
@@ -110,10 +134,13 @@ def main():
                 log(f"transcribed {count} segments")
         result["ok"] = bool(result["segments"])
         if not result["ok"]:
-            result["error"] = "本地转写没有产出文本"
+            result["error"] = "本地转写没有产出讲解文本"
+            result["code"] = "empty_transcript"
         log(f"transcription done: {count} segments")
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
+        if not result.get("code"):
+            result["code"] = "transcription_failed"
         log("transcription failed: " + result["error"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
