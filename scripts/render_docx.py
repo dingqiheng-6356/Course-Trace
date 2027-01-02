@@ -20,6 +20,9 @@ from docx.shared import Cm, Pt, RGBColor
 NAVY = RGBColor(0x18, 0x3B, 0x5E)
 BLUE = RGBColor(0x1F, 0x5F, 0x8B)
 MUTED = RGBColor(0x65, 0x70, 0x7A)
+OK = RGBColor(0x17, 0x7B, 0x53)
+WARN = RGBColor(0xA8, 0x67, 0x14)
+DANGER = RGBColor(0xB6, 0x3F, 0x36)
 
 
 def set_font(run, name="Calibri", east="微软雅黑", size=None, bold=None, color=None, italic=None):
@@ -205,6 +208,105 @@ def add_citations(doc, citations):
         set_font(r2, size=8, color=MUTED)
 
 
+VERIFICATION_LABELS = {
+    "verified": ("证据已核验", OK),
+    "revised": ("部分结论已修订", OK),
+    "needs_review": ("部分结论待核对", WARN),
+    "failed": ("证据校验未完成", DANGER),
+    "skipped": ("尚未核验", MUTED),
+    "unavailable": ("尚未核验", MUTED),
+    "disabled": ("尚未核验", MUTED),
+}
+CLAIM_STATUS_LABELS = {
+    "supported": "有证据支持",
+    "partial": "部分支持",
+    "unsupported": "证据不足",
+    "contradicted": "与证据矛盾",
+    "unverified": "未核验",
+    "removed": "已移除",
+}
+
+
+def clip_text(value, max_len=90):
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return text[:max_len] + ("…" if len(text) > max_len else "")
+
+
+def verification_bits(summary):
+    s = summary or {}
+    bits = []
+    if s.get("total"):
+        bits.append(f"共 {s['total']} 条")
+    if s.get("revised"):
+        bits.append(f"已修订 {s['revised']} 条")
+    if s.get("removed"):
+        bits.append(f"已移除 {s['removed']} 条")
+    for key, label in (("partial", "部分支持"), ("unsupported", "证据不足"), ("unverified", "未核验"), ("contradicted", "与证据矛盾")):
+        if s.get(key):
+            bits.append(f"{label} {s[key]} 条")
+    return " · ".join(bits)
+
+
+def verification_flag(v):
+    if not isinstance(v, dict):
+        return None
+    status = v.get("status")
+    if status == "partial":
+        return ("部分支持", WARN)
+    if status == "unsupported":
+        return ("证据不足", WARN)
+    if status == "unverified":
+        return ("未核验", DANGER)
+    if status == "contradicted":
+        return ("与证据矛盾", DANGER)
+    if v.get("repair") == "revised":
+        return ("已修订", BLUE)
+    return None
+
+
+def add_verification_line(doc, verification):
+    v = verification if isinstance(verification, dict) else {}
+    status = v.get("status") or ""
+    label, color = VERIFICATION_LABELS.get(status, ("尚未核验", MUTED))
+    bits = verification_bits(v.get("summary")) if status else ""
+    p = doc.add_paragraph()
+    r0 = p.add_run("证据核验：")
+    set_font(r0, size=9, color=MUTED)
+    r1 = p.add_run(label + (f"  ·  {bits}" if bits else ""))
+    set_font(r1, size=9.5, bold=True, color=color)
+    if status in ("verified", "revised", "needs_review", "failed"):
+        r2 = p.add_run("（模型辅助核验，可能存在误差）")
+        set_font(r2, size=8, color=MUTED)
+    return p
+
+
+def add_verification_details(doc, verification, max_items=5):
+    v = verification if isinstance(verification, dict) else {}
+    claims = v.get("claims") or []
+    flagged = [
+        c for c in claims
+        if isinstance(c, dict) and not c.get("removed")
+        and (c.get("status") in ("partial", "unsupported", "unverified", "contradicted") or c.get("repair") == "failed")
+    ]
+    if not flagged:
+        return
+    doc.add_heading("待核对结论", level=2)
+    para(doc, "以下结论的证据支持不充分或尚未核验，请对照原视频核实；核验为模型辅助检查，不是数学证明。", size=8.8, color=MUTED)
+    for c in flagged[:max_items]:
+        status = CLAIM_STATUS_LABELS.get(c.get("status"), "待核对")
+        reason = c.get("reason") or ""
+        text = c.get("finalText") or c.get("originalText") or ""
+        line = f"{c.get('location') or '结论'}：{clip_text(text, 70)}（{status}"
+        if reason:
+            line += f"：{clip_text(reason, 50)}"
+        line += "）"
+        p = doc.add_paragraph(style="List Bullet")
+        p.paragraph_format.space_after = Pt(1)
+        set_font(p.add_run(line), size=8.8, color=MUTED)
+    if len(flagged) > max_items:
+        para(doc, f"另有 {len(flagged) - max_items} 条待核对结论，请在控制台查看完整校验记录。", size=8.5, color=MUTED)
+
+
 def add_point(doc, item, style="List Bullet"):
     p = doc.add_paragraph(style=style)
     r = p.add_run(item.get("text", ""))
@@ -212,6 +314,11 @@ def add_point(doc, item, style="List Bullet"):
     if item.get("aside"):
         extra = p.add_run("  补充：" + item["aside"])
         set_font(extra, size=9.2, color=MUTED, italic=True)
+    flag = verification_flag(item.get("verification"))
+    if flag:
+        label, color = flag
+        mark = p.add_run("  [" + label + "]")
+        set_font(mark, size=8, color=color, bold=True)
 
 
 def plain_inline(value):
@@ -361,6 +468,11 @@ def add_extension(doc, item):
     if item.get("title"):
         title = p.add_run("  " + str(item["title"]))
         set_font(title, size=10, bold=True)
+    flag = verification_flag(item.get("verification"))
+    if flag:
+        flag_label, flag_color = flag
+        mark = p.add_run("  [" + flag_label + "]")
+        set_font(mark, size=8, color=flag_color, bold=True)
     if item.get("body"):
         add_rich_text(doc, item["body"])
         return
@@ -491,6 +603,7 @@ def render_video(doc, data):
     add_meta(doc, [("UP 主", video.get("author")), ("时长", video.get("duration")), ("BV", video.get("bvid")), ("分 P", lesson)])
     if video.get("url"):
         add_hyperlink(doc.add_paragraph(), video["url"])
+    add_verification_line(doc, note.get("verification"))
     if note.get("summary"):
         doc.add_heading("本期速览", level=1)
         callout(doc, "一句话抓住本课", [note["summary"]])
@@ -530,6 +643,7 @@ def render_video(doc, data):
     coverage_table(doc, data.get("coverage"))
     if data.get("coverage", {}).get("note"):
         callout(doc, "先看覆盖范围，再使用结论", [data["coverage"]["note"]])
+    add_verification_details(doc, note.get("verification"))
     frame_hint = ""
     if (data.get("coverage") or {}).get("frameAvailable"):
         frame_hint = "；标注为“画面”的引用来自视频画面中的文字提取，可能存在识别误差，不等同于讲师原话"
@@ -548,6 +662,7 @@ def render_section(doc, data):
     add_meta(doc, [("UP 主", video.get("author")), ("时长", video.get("duration")), ("课程日期", video.get("date"))])
     if video.get("url"):
         add_hyperlink(doc.add_paragraph(), video["url"])
+    add_verification_line(doc, data.get("verification"))
     para(doc, "这是按视频讲解顺序单独导出的一个知识点；其余内容可在完整课程笔记和学科学习手册中查看。", size=9, color=MUTED, italic=True)
     doc.add_heading(section.get("title") or "知识点", level=1)
     for point in section.get("points") or []:
@@ -589,6 +704,7 @@ def render_handbook(doc, data):
         add_meta(doc, [("UP 主", v.get("author")), ("时长", v.get("duration")), ("BV", v.get("bvid")), ("日期", v.get("date"))])
         if v.get("url"):
             add_hyperlink(doc.add_paragraph(), v["url"])
+        add_verification_line(doc, v.get("verification"))
         if v.get("summary"):
             callout(doc, "课程速览", [v["summary"]])
         if v.get("takeaways"):

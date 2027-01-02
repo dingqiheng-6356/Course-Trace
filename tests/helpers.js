@@ -149,11 +149,11 @@ export class FakeAnalyzer {
   }
 }
 
-export async function makeService({ bili = new FakeBili(), analyzer = new FakeAnalyzer(), deliver = async () => ({ status: 'delivered', memory: { status: 'requested' } }), configExtra = {}, python = findPython(), frameCapture = null, visionEnabled = true } = {}) {
+export async function makeService({ bili = new FakeBili(), analyzer = new FakeAnalyzer(), deliver = async () => ({ status: 'delivered', memory: { status: 'requested' } }), configExtra = {}, python = findPython(), frameCapture = null, visionEnabled = true, verifier = null, verificationEnabled = true } = {}) {
   const base = tempRoot('service')
   const config = resolveConfig({ dataDir: join(base, 'data'), libraryDir: join(base, '课程库'), retryBaseMs: 1, ...configExtra })
   mkdirSync(config.dataDir, { recursive: true })
   const store = new TraceStore(join(config.dataDir, 'coursetrace.db'))
-  const service = new CourseTraceService({ store, config, bili, analyzer, deliver, scriptPath, python, frameCapture, visionEnabled })
+  const service = new CourseTraceService({ store, config, bili, analyzer, deliver, scriptPath, python, frameCapture, visionEnabled, verifier, verificationEnabled })
   return { base, config, store, service, bili, analyzer, deliver }
 }

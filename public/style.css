@@ -323,3 +323,22 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
 .check-field input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .check-field input:disabled { cursor: not-allowed; }
 .stage.is-skipped { opacity: .45; }
+
+.verification-summary { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #f7f9f5; font-size: 12px; }
+.verification-summary.is-ok { border-color: #cfe3d6; background: var(--accent-soft); }
+.verification-summary.is-warn { border-color: #ecd7ad; background: var(--amber-soft); }
+.verification-summary.is-error { border-color: #efc9c4; background: var(--red-soft); }
+.verification-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.verification-label { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.verification-counts { color: var(--muted); font-size: 11px; }
+.verification-message { margin: 4px 0 0; color: var(--ink); }
+.verification-note { margin: 4px 0 0; color: var(--muted); font-size: 10.5px; }
+.verification-flagged { margin-top: 6px; }
+.verification-flagged summary { cursor: pointer; color: var(--muted); font-size: 11px; }
+.verification-flag-list { margin: 6px 0 0; padding-left: 18px; color: var(--ink); }
+.verification-flag-list li { margin: 3px 0; }
+.verification-quote { color: var(--muted); }
+.claim-flag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 99px; font-size: 9.5px; font-weight: 700; vertical-align: 1px; white-space: nowrap; }
+.claim-flag.is-warn { color: var(--amber); background: var(--amber-soft); }
+.claim-flag.is-error { color: var(--red); background: var(--red-soft); }
+.claim-flag.is-info { color: #1f5f8b; background: var(--blue-soft); }

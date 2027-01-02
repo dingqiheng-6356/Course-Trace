@@ -160,6 +160,7 @@
           <h2 id="noteTitle"></h2>
           <p id="noteSummary" class="note-summary"></p>
           <p id="revisionNote" class="revision-note" hidden></p>
+          <div id="noteVerification" class="verification-summary" hidden></div>
           <ul id="noteTakeaways" class="takeaways"></ul>
           <div id="noteSections" class="note-sections"></div>
           <div class="note-footer">
@@ -250,6 +251,22 @@
           <div class="inline-actions">
             <button id="saveVision" class="button secondary small" type="button">保存画面设置</button>
             <span id="visionMessage" class="inline-message" role="status"></span>
+          </div>
+        </section>
+
+        <section class="setting-section">
+          <div class="setting-title">
+            <h3>证据核验</h3>
+            <span id="verificationState" class="save-state"></span>
+          </div>
+          <p id="verificationHint" class="setting-help">生成终版笔记后，逐条检查结论是否被视频讲解、画面文字或简介支持；证据不足或矛盾的结论会自动收窄、修订或移除并标注。会额外调用你已配置的模型，只发送与每组结论相关的证据。</p>
+          <label class="check-field" for="verificationToggle">
+            <input id="verificationToggle" type="checkbox">
+            <span>启用逐条证据核验</span>
+          </label>
+          <div class="inline-actions">
+            <button id="saveVerification" class="button secondary small" type="button">保存核验设置</button>
+            <span id="verificationMessage" class="inline-message" role="status"></span>
           </div>
         </section>
 

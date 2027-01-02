@@ -1,6 +1,7 @@
 import { chooseSummaryTarget, lessonDisplayTitle } from './summary-select.js'
 import { parseRichText } from './rich-text.js'
 import { cleanCoverageNote, frameEvidenceLabel } from './coverage-view.js'
+import { pointVerificationFlag, verificationView } from './verification-view.js'
 
 const $ = (selector) => document.querySelector(selector)
 const STAGES = [
@@ -9,6 +10,7 @@ const STAGES = [
   ['frames', '提取画面文字'],
   ['evidence', '整理证据'],
   ['summarizing', '生成知识总结'],
+  ['verifying', '核验结论证据'],
   ['validating', '校验证据引用'],
   ['rendering', '生成 Word 文档'],
   ['completed', '完成'],
@@ -689,7 +691,14 @@ function renderNote(value) {
   const liveForNote = liveDraft && liveDraft.videoId === value.videoId ? liveDraft : null
   const finalVersion = Boolean(n.finalVersion || (n.sections || []).some((section) => (section.extensions || []).length))
   const revisingNow = liveForNote && ['revised', 'finalizing'].includes(liveForNote.status)
-  $('#summaryBadge').textContent = finalVersion || revisingNow ? '终版' : '已整理'
+  const verification = verificationView(n.verification)
+  let summaryBadgeText = finalVersion || revisingNow ? '终版' : '已整理'
+  if (finalVersion && !revisingNow) {
+    if (verification.tone === 'ok') summaryBadgeText += ' · 已核验'
+    else if (verification.tone === 'warn' || verification.tone === 'error') summaryBadgeText += ' · 待核对'
+  }
+  $('#summaryBadge').textContent = summaryBadgeText
+  $('#summaryBadge').className = verification.tone === 'warn' ? 'badge is-warn' : verification.tone === 'error' ? 'badge is-error' : 'badge'
   const revisionNote = $('#revisionNote')
   if (revisingNow) {
     revisionNote.hidden = false
@@ -701,12 +710,41 @@ function renderNote(value) {
     const frameBit = value.coverage?.frameAvailable ? '和视频画面内容' : ''
     revisionNote.textContent = `终版：已对照完整讲解${frameBit}校正，并为每个知识主题附上结合视频知识点的拓展。`
   } else revisionNote.hidden = true
-  const signature = JSON.stringify([value.videoId, n.summary, n.takeaways?.length, n.sections?.length, n.sections, n.finalVersion, value.coverage?.note, value.session?.status, value.documentId, liveForNote?.status || ''])
+  const signature = JSON.stringify([value.videoId, n.summary, n.takeaways?.length, n.sections?.length, n.sections, n.finalVersion, value.coverage?.note, value.session?.status, value.documentId, liveForNote?.status || '', n.verification?.status || '', n.verification?.checkedAt || 0])
   // SSE 会周期性重发状态。内容没变时不要重建 <details>，否则用户展开的主题会被收起。
   if (renderedNote === value && renderedNoteSignature === signature) return
   renderedNote = value
   renderedNoteSignature = signature
   $('#noteSummary').textContent = n.summary || '这份笔记还没有摘要。'
+  const verificationBox = $('#noteVerification')
+  if (verificationBox) {
+    verificationBox.hidden = false
+    verificationBox.className = `verification-summary is-${verification.tone}`
+    verificationBox.replaceChildren()
+    const vHead = el('div', 'verification-head')
+    vHead.append(el('strong', 'verification-label', verification.label))
+    if (verification.counts) vHead.append(el('span', 'verification-counts', verification.counts))
+    verificationBox.append(vHead)
+    const vMessage = verification.message || (verification.status === 'none' ? '这份笔记还没有完成逐条证据核验。' : '')
+    if (vMessage) verificationBox.append(el('p', 'verification-message', vMessage))
+    if (['verified', 'revised', 'needs_review', 'failed'].includes(verification.status)) {
+      verificationBox.append(el('p', 'verification-note', '核验为模型辅助检查，可能存在误差；重要内容请对照原视频核实。'))
+    }
+    if (verification.flagged.length) {
+      const details = el('details', 'verification-flagged')
+      details.append(el('summary', '', `查看未充分支持的结论（${verification.flagged.length}）`))
+      const list = el('ul', 'verification-flag-list')
+      for (const claim of verification.flagged) {
+        const li = el('li')
+        li.append(el('span', 'claim-flag is-' + (claim.status === 'partial' ? 'warn' : 'error'), claim.statusLabel))
+        li.append(document.createTextNode(` ${claim.location}：${claim.reason || '证据不够充分'}`))
+        if (claim.quotes?.length) li.append(el('span', 'verification-quote', ` 引文：“${claim.quotes[0].quote}”`))
+        list.append(li)
+      }
+      details.append(list)
+      verificationBox.append(details)
+    }
+  }
   const takeaways = $('#noteTakeaways')
   takeaways.replaceChildren()
   for (const item of n.takeaways || []) takeaways.append(el('li', '', item))
@@ -735,6 +773,12 @@ function renderNote(value) {
     for (const point of section.points || []) {
       const li = el('li')
       li.append(document.createTextNode(point.text || ''))
+      const pointFlag = pointVerificationFlag(point)
+      if (pointFlag) {
+        const badge = el('span', 'claim-flag is-' + pointFlag.tone, pointFlag.text)
+        if (pointFlag.detail) badge.title = pointFlag.detail
+        li.append(badge)
+      }
       if (point.aside) li.append(el('span', 'point-aside', '补充：' + point.aside))
       ul.append(li)
     }
@@ -744,6 +788,12 @@ function renderNote(value) {
       extensionBox.append(el('span', 'extension-label', '拓展讲解 · 结合视频知识点（AI 补充，非讲师原话）'))
       for (const extension of section.extensions) {
         if (extension.title) extensionBox.append(el('h4', '', extension.title))
+        const extFlag = pointVerificationFlag(extension)
+        if (extFlag) {
+          const badge = el('span', 'claim-flag is-' + extFlag.tone, extFlag.text)
+          if (extFlag.detail) badge.title = extFlag.detail
+          extensionBox.append(badge)
+        }
         if (extension.body) {
           const body = el('div', 'extension-body')
           appendRichText(body, extension.body)
@@ -888,6 +938,29 @@ function syncSettingsForm() {
   if (visionMessage) {
     visionMessage.textContent = ''
     visionMessage.className = 'inline-message'
+  }
+  const verification = appState.verification || {}
+  const verificationToggle = $('#verificationToggle')
+  if (verificationToggle) {
+    verificationToggle.checked = verification.enabled !== false && verification.mode !== 'off'
+    verificationToggle.disabled = Boolean(verification.mode === 'off' || !verification.available)
+  }
+  const verificationState = $('#verificationState')
+  if (verificationState) {
+    if (verification.mode === 'off') verificationState.textContent = '配置中已关闭'
+    else if (verification.available) verificationState.textContent = '模型已配置'
+    else verificationState.textContent = '配置模型后可用'
+  }
+  const verificationHint = $('#verificationHint')
+  if (verificationHint) {
+    if (verification.mode === 'off') verificationHint.textContent = '配置文件中 verification 已设为 off，需要修改配置并重启后台后才能启用。'
+    else if (!verification.available) verificationHint.textContent = '先在“模型连接”配置模型并保存；未配置模型时笔记会标记为尚未核验。启用后会逐条检查结论是否有证据支持，并只发送与每组结论相关的证据。'
+    else verificationHint.textContent = '生成终版笔记后，逐条检查结论是否被视频讲解、画面文字或简介支持；证据不足或矛盾的结论会自动收窄、修订或移除并标注。会额外调用你已配置的模型，只发送与每组结论相关的证据。'
+  }
+  const verificationMessage = $('#verificationMessage')
+  if (verificationMessage) {
+    verificationMessage.textContent = ''
+    verificationMessage.className = 'inline-message'
   }
 }
 
@@ -1051,6 +1124,30 @@ async function saveVision() {
   }
 }
 
+async function saveVerification() {
+  const button = $('#saveVerification')
+  const message = $('#verificationMessage')
+  const value = Boolean($('#verificationToggle').checked)
+  if (!button || !message) return
+  setBusy(button, true, '正在保存…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const next = await api('/api/settings', { method: 'PATCH', body: { verification: value } })
+    acceptState(next)
+    syncSettingsForm()
+    const text = value ? '已启用逐条证据核验，下一节课程开始生效。' : '已关闭逐条证据核验，下一节课程开始生效。'
+    message.textContent = text
+    message.classList.add('is-ok')
+    toast(text)
+  } catch (error) {
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
 async function saveAdvanced() {
   const button = $('#saveAdvanced')
   const message = $('#advancedMessage')
@@ -1154,6 +1251,7 @@ function bind() {
   $('#testProvider').addEventListener('click', testProviderConnection)
   $('#saveAdvanced').addEventListener('click', saveAdvanced)
   $('#saveVision').addEventListener('click', saveVision)
+  $('#saveVerification').addEventListener('click', saveVerification)
   $('#shutdownButton').addEventListener('click', shutdown)
   $('#cancelDelete').addEventListener('click', () => { if (!deleteBusy) $('#deleteDialog').close() })
   $('#confirmDelete').addEventListener('click', confirmDelete)
