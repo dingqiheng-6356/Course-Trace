@@ -1,5 +1,7 @@
 // 真实 Chrome（无头）对正在运行的本地页面做一次交互冒烟测试。会临时切换开关和
 // 轮询间隔，结束后恢复为 10 秒与开启状态。不读取或填写模型 API Key。
+// 设置 COURSETRACE_SMOKE_ASK=1 时会在隔离测试里额外提交一个知识库问题并验证来源跳转；
+// 默认不提问，避免在真实用户环境里消耗模型调用。
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -145,6 +147,49 @@ try {
   const verificationText = await evaluate(`document.querySelector('#noteVerification')?.innerText || ''`)
   const claimFlags = await evaluate(`document.querySelectorAll('.claim-flag').length`)
 
+  // 知识库问答：面板始终存在；只有显式开启隔离冒烟时才提交问题（会调用模型）。
+  const askPanel = await evaluate(`({ form: Boolean(document.querySelector('#askForm')), input: Boolean(document.querySelector('#askInput')), submit: Boolean(document.querySelector('#askSubmit')), thread: Boolean(document.querySelector('#askThread')) })`)
+  if (!askPanel.form || !askPanel.input || !askPanel.submit || !askPanel.thread) throw new Error('知识库问答面板缺少必要控件')
+  let askCheck = null
+  if (process.env.COURSETRACE_SMOKE_ASK === '1') {
+    await evaluate(`(() => { const i=document.querySelector('#askInput'); i.value='我之前在哪节课看过依赖数组？'; document.querySelector('#askForm').requestSubmit(); })()`)
+    let askReady = null
+    for (let i = 0; i < 80; i++) {
+      await sleep(250)
+      askReady = await evaluate(`(() => {
+        const turn=document.querySelector('#askThread .ask-turn');
+        const card=turn?.querySelector('.source-card');
+        return {
+          turns: document.querySelectorAll('#askThread .ask-turn').length,
+          error: document.querySelector('#askError')?.hidden === false ? document.querySelector('#askError').textContent : '',
+          answer: turn?.querySelector('.ask-answer')?.innerText || '',
+          cites: turn?.querySelectorAll('.ask-cite').length || 0,
+          cards: turn?.querySelectorAll('.source-card').length || 0,
+          cardText: card?.innerText || '',
+          cardVideoId: card?.dataset.videoId || '',
+          cardSection: card?.dataset.sectionIndex || '',
+          badge: document.querySelector('#askBadge')?.textContent || '',
+        }
+      })()`)
+      if (askReady.cards > 0 || askReady.error) break
+    }
+    if (!askReady || askReady.cards < 1) throw new Error('知识库问答没有返回来源卡片：' + JSON.stringify({ askReady, askPanel }))
+    if (!askReady.answer || !askReady.cites) throw new Error('知识库问答回答缺少引用标记：' + JSON.stringify(askReady))
+    if (!/依赖数组/.test(askReady.cardText) || !/证据已核验|部分支持|尚未核验|证据不足/.test(askReady.cardText)) throw new Error('来源卡片缺少课程信息或核验状态：' + askReady.cardText)
+    await evaluate(`document.querySelector('#askThread .ask-turn .source-open').click()`)
+    let jumped = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      jumped = await evaluate(`({ visible: !document.querySelector('#notePreview').hidden, title: document.querySelector('#noteTitle')?.textContent || '', focused: Boolean(document.querySelector('#noteSections details.is-source-focus')), openCount: document.querySelectorAll('#noteSections details[open]').length, summaryTitle: document.querySelector('#summaryTitle')?.textContent || '', panelGap: (() => { const a=document.querySelector('.ask-panel').getBoundingClientRect(); const b=document.querySelector('#notePreview').getBoundingClientRect(); return b.bottom <= a.top + 1 || b.top >= a.bottom - 1 })() })`)
+      if (jumped.visible && /React/.test(jumped.title) && (askReady.cardSection === '' || jumped.openCount > 0)) break
+    }
+    if (!jumped.visible || !/React/.test(jumped.title)) throw new Error('点击来源卡片没有打开对应笔记：' + JSON.stringify(jumped))
+    if (askReady.cardSection !== '' && !jumped.focused) throw new Error('点击来源卡片没有定位到对应知识点：' + JSON.stringify({ askReady, jumped }))
+    if (jumped.summaryTitle !== '知识总结') throw new Error('来源跳转干扰了实时总结面板：' + jumped.summaryTitle)
+    askCheck = { ...askReady, jumped }
+    await evaluate(`(() => { document.querySelector('#askClear')?.click(); })()`)
+  }
+
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(join(shotDir, 'ui-live.png'), Buffer.from(shot.data, 'base64'))
   await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
@@ -177,7 +222,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }

@@ -344,3 +344,45 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
 .claim-flag.is-info { color: #1f5f8b; background: var(--blue-soft); }
 
 .field input[type="number"] { max-width: 100%; }
+
+.ask-panel { margin-top: 18px; }
+.ask-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.ask-help { margin: -4px 0 12px; color: var(--muted); font-size: 11.5px; line-height: 1.65; }
+.ask-form { display: flex; gap: 9px; align-items: stretch; }
+.ask-input { flex: 1; min-width: 0; border: 1px solid var(--line-strong); border-radius: 10px; padding: 9px 12px; background: #fff; color: var(--ink); font-size: 13px; }
+.ask-input:focus { outline: 3px solid rgba(23, 123, 83, .18); border-color: #9cc5ae; }
+.ask-kb-info { margin: 8px 0 0; color: var(--muted); font-size: 10.5px; }
+.ask-thread { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.ask-turn { border: 1px solid #e3e9e0; border-radius: 12px; background: #fff; padding: 13px 14px; }
+.ask-q { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
+.ask-q-label { flex: 0 0 auto; width: 21px; height: 21px; border-radius: 6px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 800; }
+.ask-q p { margin: 1px 0 0; font-size: 12.5px; font-weight: 650; color: var(--ink); }
+.ask-a-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.ask-a-meta { color: var(--muted); font-size: 10.5px; }
+.ask-answer { margin: 0; font-size: 12.5px; line-height: 1.75; color: var(--ink); white-space: pre-wrap; }
+.ask-cite { border: 0; background: var(--accent-soft); color: var(--accent); padding: 0 4px; border-radius: 4px; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.ask-cite:hover { background: #d7ebdd; }
+.ask-warn { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--amber-soft); color: #6e4b17; font-size: 11px; line-height: 1.6; }
+.ask-warn.is-error { background: var(--red-soft); color: #7d342e; }
+.ask-caveats { margin: 8px 0 0; padding-left: 17px; color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+.ask-related { margin: 8px 0 0; padding-left: 17px; font-size: 11.5px; }
+.ask-related button { border: 0; background: transparent; color: var(--accent); padding: 1px 0; text-align: left; font-size: 11.5px; text-decoration: underline; }
+.ask-sources { display: grid; gap: 8px; margin-top: 11px; }
+.ask-sources-title { margin: 2px 0 0; font-size: 10.5px; color: var(--muted); font-weight: 700; letter-spacing: .04em; }
+.source-card { border: 1px solid #e3e9e0; border-radius: 10px; padding: 10px 11px; background: #fbfdfa; transition: border-color .15s ease, background .15s ease; }
+.source-card:hover, .source-card.is-focus { border-color: #9cc5ae; background: #f4fbf6; }
+.source-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; }
+.source-num { color: var(--accent); font-size: 11px; font-weight: 800; }
+.source-verify { font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; }
+.source-verify.is-verified { color: #165c3d; background: var(--accent-soft); }
+.source-verify.is-partial, .source-verify.is-unverified { color: var(--amber); background: var(--amber-soft); }
+.source-verify.is-unsupported { color: var(--red); background: var(--red-soft); }
+.source-open { border: 0; background: transparent; padding: 0; color: var(--ink); font-size: 12px; font-weight: 650; text-align: left; text-decoration: underline; text-decoration-color: #b9d3c3; text-underline-offset: 3px; }
+.source-open:hover { color: var(--accent); }
+.source-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 10.5px; margin: 4px 0 5px; }
+.source-snippet { margin: 0; color: #4f5e55; font-size: 11px; line-height: 1.65; white-space: pre-wrap; }
+#noteSections details.is-source-focus { border-color: #9cc5ae; box-shadow: 0 0 0 3px rgba(23, 123, 83, .12); }
+@media (max-width: 640px) {
+  .ask-form { flex-direction: column; }
+  .ask-head-actions { justify-content: flex-start; }
+}

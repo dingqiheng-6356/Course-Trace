@@ -186,6 +186,28 @@
       <p id="libraryEmpty" class="empty-copy" hidden>还没有完成的笔记。识别并整理第一节课程后，它会出现在这里。</p>
     </section>
 
+    <section class="panel ask-panel" aria-labelledby="askTitle">
+      <header class="panel-head library-head">
+        <div>
+          <p class="eyebrow">知识库问答</p>
+          <h2 id="askTitle">问我的课程库</h2>
+        </div>
+        <div class="ask-head-actions">
+          <span id="askBadge" class="badge neutral">待提问</span>
+          <button id="askClear" class="button secondary small" type="button" hidden>清空对话</button>
+        </div>
+      </header>
+      <p class="ask-help">用自然语言跨学科、跨课程检索已整理的笔记；回答里的 [1][2] 都能回到对应笔记、分 P 和时间点。只在点击提问时调用你已配置的文字模型，不会修改原笔记。</p>
+      <form id="askForm" class="ask-form" novalidate>
+        <label class="sr-only" for="askInput">输入要问课程库的问题</label>
+        <input id="askInput" class="ask-input" type="text" maxlength="500" autocomplete="off" placeholder="例如：我之前在哪节课看过依赖数组？">
+        <button id="askSubmit" class="button primary" type="submit">提问</button>
+      </form>
+      <p id="askKbInfo" class="ask-kb-info">检索索引会在提问时自动更新。</p>
+      <p id="askError" class="field-error" role="alert" hidden></p>
+      <div id="askThread" class="ask-thread" aria-live="polite"></div>
+    </section>
+
     <p id="footerHint" class="page-foot">本地处理 · 关闭此标签页后，课程观察仍会继续运行。可在设置里退出后台服务。</p>
   </main>
 

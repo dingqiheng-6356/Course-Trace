@@ -44,6 +44,9 @@ let renderedNote = null
 let renderedNoteSignature = ''
 let pendingDeleteId = null
 let deleteBusy = false
+let askHistory = []
+let askPending = false
+let askTurnSeq = 0
 // 页面不把 SSE 当作唯一真相来源：一条连接可能被休眠、后台节流或半开 TCP 悄悄卡住。
 // 正常情况下 SSE 仍是即时的；超过这个时间没有任何状态/心跳，就用普通 HTTP 补拉。
 const STATE_STALE_MS = 10000
@@ -360,6 +363,7 @@ function render() {
   renderPolling()
   renderSummary()
   renderLibrary()
+  renderAskInfo()
   updateElapsed()
   updateCountdown()
   if (!hashHandled && location.hash === '#settings') {
@@ -1341,6 +1345,267 @@ async function confirmDelete() {
   }
 }
 
+function renderAskInfo() {
+  const info = $('#askKbInfo')
+  if (!info || !appState) return
+  const notes = Number(appState.kb?.notes ?? appState.stats?.notes ?? 0)
+  const indexed = Number(appState.kb?.indexedNotes || 0)
+  const indexedAt = appState.kb?.indexedAt
+  if (!notes) {
+    info.textContent = '知识库还没有已整理的笔记；先整理课程后再提问。'
+  } else if (appState.kb?.error) {
+    info.textContent = `知识库现有 ${notes} 篇笔记；本地检索索引暂不可用：${appState.kb.error}`
+  } else {
+    const parts = [`知识库现有 ${notes} 篇笔记`]
+    if (indexedAt) parts.push(`索引上次更新 ${formatClock(indexedAt)}（${indexed} 篇）`)
+    else parts.push('首次提问时会自动建立本地检索索引')
+    parts.push('问答结果不会写入或修改笔记')
+    info.textContent = parts.join(' · ')
+  }
+}
+
+function setAskBadge(text, className = 'badge neutral') {
+  const badge = $('#askBadge')
+  if (!badge) return
+  badge.textContent = text
+  badge.className = className
+}
+
+function askStatusBadge(status, result = {}) {
+  const map = {
+    answered: ['已回答', 'badge'],
+    insufficient_answer: ['依据不足', 'badge is-warn'],
+    no_results: ['没有足够依据', 'badge is-warn'],
+    no_notes: ['暂无笔记', 'badge neutral'],
+    model_unavailable: ['未配置模型', 'badge is-warn'],
+    index_failed: ['索引不可用', 'badge is-error'],
+    failed: ['未完成', 'badge is-error'],
+    busy: ['正在处理上一条', 'badge is-warn'],
+  }
+  const [text, cls] = map[status] || ['未完成', 'badge is-error']
+  if (status === 'insufficient_answer') return [text, cls]
+  void result
+  return [text, cls]
+}
+
+function scrollToTurnSource(turn, index) {
+  const card = turn.querySelector(`.source-card[data-index="${index}"]`)
+  if (!card) return
+  for (const other of turn.querySelectorAll('.source-card.is-focus')) other.classList.remove('is-focus')
+  card.classList.add('is-focus')
+  card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function renderAnswerText(container, text, turn) {
+  const source = String(text || '')
+  const parts = source.split(/(\[\d{1,3}\])/g)
+  for (const part of parts) {
+    if (!part) continue
+    const match = part.match(/^\[(\d{1,3})\]$/)
+    const index = match ? Number(match[1]) : 0
+    const hasCard = index && turn.querySelector(`.source-card[data-index="${index}"]`)
+    if (hasCard) {
+      const button = el('button', 'ask-cite', part)
+      button.type = 'button'
+      button.title = `定位到来源 [${index}]`
+      button.addEventListener('click', () => scrollToTurnSource(turn, index))
+      container.append(button)
+    } else {
+      container.append(document.createTextNode(part))
+    }
+  }
+}
+
+async function openAskSource(source) {
+  if (!source || !source.videoId) return
+  selectedVideoId = source.videoId
+  note = null
+  renderedNote = null
+  renderedNoteSignature = ''
+  if (Number.isInteger(source.sectionIndex) && source.sectionIndex >= 0) {
+    const set = openSections.get(source.videoId) || new Set([0])
+    set.add(source.sectionIndex)
+    openSections.set(source.videoId, set)
+  }
+  render()
+  await loadNote(source.videoId)
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()))
+  const panel = document.querySelector('.summary-panel')
+  if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (Number.isInteger(source.sectionIndex) && source.sectionIndex >= 0) {
+    const details = document.querySelectorAll('#noteSections details')[source.sectionIndex]
+    if (details) {
+      details.open = true
+      details.classList.add('is-source-focus')
+      details.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setTimeout(() => details.classList.remove('is-source-focus'), 2600)
+    }
+  }
+}
+
+function buildSourceCard(source, turn) {
+  const card = el('article', 'source-card')
+  card.dataset.index = String(source.index)
+  card.dataset.videoId = String(source.videoId || '')
+  if (Number.isInteger(source.sectionIndex) && source.sectionIndex >= 0) card.dataset.sectionIndex = String(source.sectionIndex)
+  card.tabIndex = 0
+  const head = el('div', 'source-head')
+  head.append(el('span', 'source-num', `[${source.index}]`))
+  head.append(el('span', 'subject-tag', source.subject || '未分类'))
+  const verifyCls = ['verified', 'partial', 'unsupported', 'unverified'].includes(source.verificationStatus) ? source.verificationStatus : 'unverified'
+  head.append(el('span', `source-verify is-${verifyCls}`, source.verificationLabel || '尚未核验'))
+  card.append(head)
+  const open = el('button', 'source-open', `${source.title || '课程笔记'}${source.sectionTitle ? ' · ' + source.sectionTitle : ''}`)
+  open.type = 'button'
+  open.title = '打开对应笔记并定位到相关段落'
+  open.addEventListener('click', (event) => { event.stopPropagation(); openAskSource(source) })
+  card.append(open)
+  const metaBits = [source.chunkKindLabel || '知识笔记']
+  if (source.timeLabel) metaBits.push(`视频 ${source.timeLabel}`)
+  if ((source.sourceLabels || []).length) metaBits.push(source.sourceLabels.join(' / '))
+  card.append(el('div', 'source-meta', metaBits.join(' · ')))
+  card.append(el('p', 'source-snippet', source.snippet || ''))
+  card.addEventListener('click', () => openAskSource(source))
+  card.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openAskSource(source) } })
+  void turn
+  return card
+}
+
+function appendAskTurn(question, result) {
+  const thread = $('#askThread')
+  if (!thread) return
+  const turn = el('article', 'ask-turn')
+  askTurnSeq += 1
+  const q = el('div', 'ask-q')
+  q.append(el('span', 'ask-q-label', '问'))
+  q.append(el('p', '', question))
+  turn.append(q)
+
+  const body = el('div', 'ask-a')
+  const head = el('div', 'ask-a-head')
+  const [badgeText, badgeClass] = askStatusBadge(result.status)
+  head.append(el('span', badgeClass, badgeText))
+  const elapsed = Number(result.durationMs)
+  const metaBits = []
+  if (Number.isFinite(elapsed) && elapsed > 0) metaBits.push(`${(elapsed / 1000).toFixed(elapsed < 1000 ? 1 : 0)} 秒`)
+  if (result.retrieved) metaBits.push(`检索到 ${result.retrieved} 个相关片段`)
+  if (result.model) metaBits.push(result.model)
+  if (metaBits.length) head.append(el('span', 'ask-a-meta', metaBits.join(' · ')))
+  body.append(head)
+
+  let answerNode = null
+  if (result.answer) {
+    answerNode = el('p', 'ask-answer')
+    body.append(answerNode)
+  }
+  if (result.conflict) {
+    body.append(el('p', 'ask-warn', '不同笔记之间存在不一致的说法，回答已分别引用来源，请对照原笔记判断。'))
+  }
+  if (result.insufficient) {
+    body.append(el('p', 'ask-warn', '根据现有课程笔记，依据不足以给出确定结论；以上仅列出最接近的相关内容。'))
+  }
+  if (result.status === 'no_notes' || result.status === 'no_results') {
+    if (result.message) body.append(el('p', 'ask-warn', result.message))
+  } else if (result.ok === false && result.message) {
+    body.append(el('p', 'ask-warn is-error', result.message))
+  }
+  if ((result.caveats || []).length) {
+    const list = el('ul', 'ask-caveats')
+    for (const item of result.caveats) list.append(el('li', '', item))
+    body.append(list)
+  }
+  if ((result.related || []).length) {
+    body.append(el('p', 'ask-sources-title', '最接近的相关笔记：'))
+    const list = el('ul', 'ask-related')
+    for (const item of result.related) {
+      const li = el('li')
+      const b = el('button', '', `${item.subject || '未分类'} · ${item.title}${item.sectionTitle ? ' · ' + item.sectionTitle : ''}`)
+      b.type = 'button'
+      b.addEventListener('click', () => openAskSource({ videoId: item.videoId, sectionIndex: item.sectionIndex }))
+      li.append(b)
+      list.append(li)
+    }
+    body.append(list)
+  }
+  if ((result.sources || []).length) {
+    body.append(el('p', 'ask-sources-title', `来源（${result.sources.length}）`))
+    const cards = el('div', 'ask-sources')
+    const sorted = [...result.sources].sort((a, b) => Number(a.index) - Number(b.index))
+    for (const source of sorted) cards.append(buildSourceCard(source, turn))
+    body.append(cards)
+  }
+  turn.append(body)
+  if (answerNode) renderAnswerText(answerNode, result.answer, turn)
+  thread.append(turn)
+  if (result.answer || (result.sources || []).length || (result.related || []).length) {
+    turn.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
+}
+
+async function submitAsk(event) {
+  if (event) event.preventDefault()
+  if (askPending) return
+  const input = $('#askInput')
+  const button = $('#askSubmit')
+  const errorBox = $('#askError')
+  if (!input || !button) return
+  const question = String(input.value || '').trim()
+  errorBox.hidden = true
+  errorBox.textContent = ''
+  if (question.length < 2) {
+    errorBox.textContent = '请输入至少 2 个字的问题。'
+    errorBox.hidden = false
+    input.focus()
+    return
+  }
+  if (question.length > 500) {
+    errorBox.textContent = '问题过长，请控制在 500 字以内。'
+    errorBox.hidden = false
+    return
+  }
+  askPending = true
+  setBusy(button, true, '正在检索并整理回答…')
+  setAskBadge('检索中', 'badge is-busy')
+  input.disabled = true
+  try {
+    const result = await api('/api/ask', { method: 'POST', body: { question, history: askHistory.slice(-3) } })
+    appendAskTurn(question, result)
+    if (result.status === 'answered' || result.status === 'insufficient_answer') {
+      askHistory.push({ question, answer: String(result.answer || '').slice(0, 1200) })
+      askHistory = askHistory.slice(-3)
+      input.value = ''
+    }
+    const [badgeText, badgeClass] = askStatusBadge(result.status)
+    setAskBadge(badgeText, badgeClass)
+    if (result.ok === false && result.message) {
+      errorBox.textContent = result.message
+      errorBox.hidden = false
+    }
+    const clear = $('#askClear')
+    if (clear) clear.hidden = !askHistory.length && !document.querySelector('#askThread .ask-turn')
+  } catch (error) {
+    errorBox.textContent = error.message || '提问失败，请稍后重试'
+    errorBox.hidden = false
+    setAskBadge('未完成', 'badge is-error')
+  } finally {
+    askPending = false
+    setBusy(button, false)
+    input.disabled = false
+    input.focus()
+  }
+}
+
+function clearAskThread() {
+  askHistory = []
+  const thread = $('#askThread')
+  if (thread) thread.replaceChildren()
+  const error = $('#askError')
+  if (error) { error.hidden = true; error.textContent = '' }
+  const clear = $('#askClear')
+  if (clear) clear.hidden = true
+  setAskBadge('待提问', 'badge neutral')
+}
+
 function bind() {
   $('#enabledToggle').addEventListener('change', toggleEnabled)
   $('#settingsButton').addEventListener('click', openSettings)
@@ -1370,6 +1635,10 @@ function bind() {
   $('#cancelDelete').addEventListener('click', () => { if (!deleteBusy) $('#deleteDialog').close() })
   $('#confirmDelete').addEventListener('click', confirmDelete)
   $('#reconnectButton').addEventListener('click', () => window.location.reload())
+  const askForm = $('#askForm')
+  if (askForm) askForm.addEventListener('submit', submitAsk)
+  const askClear = $('#askClear')
+  if (askClear) askClear.addEventListener('click', clearAskThread)
   document.addEventListener('visibilitychange', resumeSync)
   window.addEventListener('focus', resumeSync)
   window.addEventListener('online', resumeSync)
