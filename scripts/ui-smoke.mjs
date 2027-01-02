@@ -2,6 +2,8 @@
 // 轮询间隔，结束后恢复为 10 秒与开启状态。不读取或填写模型 API Key。
 // 设置 COURSETRACE_SMOKE_ASK=1 时会在隔离测试里额外提交一个知识库问题并验证来源跳转；
 // 默认不提问，避免在真实用户环境里消耗模型调用。
+// 设置 COURSETRACE_SMOKE_STREAM=1 时会在隔离测试里触发一节无字幕课程的流式音频识别，
+// 验证转写进行中页面已出现增量草稿，并经由 gate 文件控制假转写器继续。
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -310,6 +312,84 @@ try {
     studyCheck = { totalCards: status.study.totalCards, shown, revealed: { hasAnswer: true, meta: revealed.meta.slice(0, 120) }, noteJump, reviewed: { totalReviews: reviewed.study.totalReviews, todayReviewed: reviewed.study.todayReviewed }, summary: summary.text.slice(0, 160) }
   }
 
+  // 流式音频识别增量草稿：转写进行中页面必须先显示随堂草稿，完成后才显示终版。
+  let streamCheck = null
+  if (process.env.COURSETRACE_SMOKE_STREAM === '1') {
+    const gate1 = process.env.COURSETRACE_SMOKE_GATE1
+    const gate2 = process.env.COURSETRACE_SMOKE_GATE2
+    if (!gate1 || !gate2) throw new Error('流式冒烟缺少 gate 文件路径')
+    const scanRes = await fetch(base + '/api/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CourseTrace': '1' },
+      body: JSON.stringify({ url: 'https://www.bilibili.com/video/BVSTREAM/?p=1' }),
+    })
+    const scanData = await scanRes.json()
+    if (!scanRes.ok || scanData.status !== 'queued') throw new Error('流式冒烟课程入队失败：' + JSON.stringify(scanData))
+    let live1 = null
+    for (let i = 0; i < 100; i++) {
+      await sleep(200)
+      live1 = await evaluate(`(() => {
+        const box = document.querySelector('#liveNotes')
+        const parts = [...document.querySelectorAll('#liveParts .live-part')].map((p) => ({
+          text: p.querySelector('.live-text')?.textContent || '',
+          status: p.querySelector('.live-part-status')?.textContent || '',
+        }))
+        return {
+          visible: Boolean(box && !box.hidden),
+          status: document.querySelector('#liveStatusText')?.textContent || '',
+          message: document.querySelector('#liveMessage')?.textContent || '',
+          parts,
+          progressVisible: !document.querySelector('#summaryProgress').hidden,
+          noteVisible: !document.querySelector('#notePreview').hidden,
+          badge: document.querySelector('#summaryBadge')?.textContent || '',
+        }
+      })()`)
+      if (live1.visible && live1.parts.length >= 1 && live1.parts.some((p) => p.text.trim())) break
+    }
+    if (!live1?.visible || !live1.parts.length || !live1.parts.some((p) => p.text.trim())) throw new Error('转写进行中页面没有显示增量草稿：' + JSON.stringify(live1))
+    if (!live1.progressVisible || live1.noteVisible) throw new Error('转写进行中不应显示终版笔记：' + JSON.stringify(live1))
+    const liveWords = [live1.status, live1.message, ...live1.parts.map((p) => p.text)].join(' ')
+    if (/转写|字幕/.test(liveWords)) throw new Error('实时草稿区域出现禁用词：' + JSON.stringify({ status: live1.status, message: live1.message }))
+    writeFileSync(gate1, 'go', 'utf8')
+    let live2 = null
+    for (let i = 0; i < 100; i++) {
+      await sleep(150)
+      live2 = await evaluate(`(() => ({
+        visible: !document.querySelector('#liveNotes').hidden,
+        count: document.querySelectorAll('#liveParts .live-part').length,
+        texts: [...document.querySelectorAll('#liveParts .live-text')].map((n) => n.textContent || ''),
+        message: document.querySelector('#liveMessage')?.textContent || '',
+      }))()`)
+      if (live2.visible && live2.count >= 2 && live2.texts[1].trim()) break
+    }
+    if (!live2?.visible || live2.count < 2 || !live2.texts[1].trim()) throw new Error('后续增量草稿没有通过 SSE 追加到页面：' + JSON.stringify(live2))
+    const beforeFinal = await evaluate(`({ progressVisible: !document.querySelector('#summaryProgress').hidden, noteVisible: !document.querySelector('#notePreview').hidden })`)
+    if (!beforeFinal.progressVisible || beforeFinal.noteVisible) throw new Error('转写未结束时不应出现终版笔记：' + JSON.stringify(beforeFinal))
+    writeFileSync(gate2, 'go', 'utf8')
+    let finalView = null
+    for (let i = 0; i < 140; i++) {
+      await sleep(200)
+      finalView = await evaluate(`(() => ({
+        noteVisible: !document.querySelector('#notePreview').hidden,
+        title: document.querySelector('#noteTitle')?.textContent || '',
+        progressHidden: document.querySelector('#summaryProgress').hidden,
+        liveVisible: Boolean(document.querySelector('#liveNotes') && !document.querySelector('#liveNotes').hidden && !document.querySelector('#summaryProgress').hidden),
+        badge: document.querySelector('#summaryBadge')?.textContent || '',
+        previewText: document.querySelector('#notePreview')?.innerText || '',
+      }))()`)
+      if (finalView.noteVisible && /流式课堂/.test(finalView.title) && finalView.progressHidden) break
+    }
+    if (!finalView?.noteVisible || !/流式课堂/.test(finalView.title)) throw new Error('流式课程没有进入终版显示：' + JSON.stringify(finalView))
+    if (finalView.liveVisible || !/终版/.test(finalView.badge)) throw new Error('终版完成后草稿区域没有收起或未标记终版：' + JSON.stringify(finalView))
+    if (/转写|字幕/.test(finalView.previewText)) throw new Error('终版页面出现机器转写/字幕字样')
+    streamCheck = {
+      scanStatus: scanData.status,
+      live1: { status: live1.status, message: live1.message, parts: live1.parts.map((p) => ({ text: p.text.slice(0, 80), status: p.status })) },
+      live2: { count: live2.count, texts: live2.texts.map((t) => t.slice(0, 80)) },
+      final: { title: finalView.title, badge: finalView.badge, progressHidden: finalView.progressHidden, liveVisible: finalView.liveVisible },
+    }
+  }
+
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(join(shotDir, 'ui-live.png'), Buffer.from(shot.data, 'base64'))
   await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
@@ -342,7 +422,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, graphPanel, graphCheck, studyPanel, studyCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, graphPanel, graphCheck, studyPanel, studyCheck, streamCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }

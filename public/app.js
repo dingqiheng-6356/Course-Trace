@@ -634,15 +634,15 @@ function renderLiveDraft(videoId = appState?.progress?.videoId) {
   if (!box.hidden && signature === liveRenderSignature) return
   liveRenderSignature = signature
   box.hidden = false
-  const labels = { preparing: '准备中', streaming: '草稿 · 随讲解更新', finalizing: '正在修订终版', revised: '终版已修订', failed: '未完成' }
-  $('#liveStatusText').textContent = labels[live.status] || '实时草稿'
+  const labels = { preparing: '准备中', listening: '正在随讲解整理', streaming: '草稿 · 待校正', finalizing: '正在修订终版', revised: '终版已修订', failed: '未完成' }
+  $('#liveStatusText').textContent = labels[live.status] || '草稿 · 待校正'
   $('#liveMessage').textContent = live.status === 'failed' ? (live.error || live.message || '实时笔记没有完成') : (live.message || '')
   partsBox.replaceChildren()
   for (const part of live.parts || []) {
     const article = el('article', 'live-part is-' + (part.status || 'draft'))
     const head = el('div', 'live-part-head')
-    head.append(el('span', '', `讲解片段 ${part.index + 1} · ${part.label}`))
-    head.append(el('span', 'live-part-status', part.status === 'streaming' ? '正在输出…' : part.status === 'error' ? '未完成' : live.status === 'revised' ? '已由终版校正' : '草稿 · 待校正'))
+    head.append(el('span', '', `讲解片段 ${part.index + 1} · ${part.label}${part.source === 'incremental' ? ' · 随堂草稿' : ''}`))
+    head.append(el('span', 'live-part-status', part.status === 'streaming' ? '正在随讲解整理…' : part.status === 'error' ? '未完成' : live.status === 'revised' ? '已由终版校正' : '草稿 · 待校正'))
     article.append(head)
     const bodyText = part.text || (part.status === 'streaming' ? '正在听这一段…' : '')
     article.append(el('pre', 'live-text', bodyText))

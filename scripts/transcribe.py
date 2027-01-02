@@ -26,6 +26,22 @@ def log(message):
     print(message, file=sys.stderr, flush=True)
 
 
+_STREAM_ENABLED = True
+
+
+def emit_event(payload):
+    """向 stdout 写一行 JSON 结构化事件；日志只能走 stderr，不能污染协议。"""
+    global _STREAM_ENABLED
+    if not _STREAM_ENABLED:
+        return
+    try:
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    except (BrokenPipeError, ValueError, OSError):
+        # 消费端提前关闭或管道断开时停止继续输出，但不影响最终结果文件写入。
+        _STREAM_ENABLED = False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("snapshot")
@@ -124,12 +140,15 @@ def main():
             if not text:
                 continue
             count += 1
-            result["segments"].append({
+            item = {
                 "fromMs": max(0, int(float(seg.start) * 1000)),
                 "toMs": max(0, int(float(seg.end) * 1000)),
                 "text": text,
                 "origin": "asr",
-            })
+            }
+            result["segments"].append(item)
+            # 每识别出一段立即写出，Node 侧才能边识别边生成增量草稿。
+            emit_event({"type": "segment", "index": count, **item})
             if count % 25 == 0:
                 log(f"transcribed {count} segments")
         result["ok"] = bool(result["segments"])
@@ -149,6 +168,22 @@ def main():
                 json.dump(result, f, ensure_ascii=False)
         except Exception:
             pass
+        if result.get("ok"):
+            emit_event({
+                "type": "done",
+                "ok": True,
+                "segments": len(result.get("segments") or []),
+                "language": result.get("language"),
+                "durationSec": result.get("durationSec"),
+                "model": result.get("model"),
+            })
+        else:
+            emit_event({
+                "type": "error",
+                "ok": False,
+                "error": str(result.get("error") or "本地语音转写失败"),
+                "code": str(result.get("code") or "transcription_failed"),
+            })
     return 0 if result.get("ok") else 1
 
 
