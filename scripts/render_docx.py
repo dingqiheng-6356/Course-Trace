@@ -431,14 +431,51 @@ def collect_citations(note):
     return list(found.values())
 
 
+def fmt_hms(ms):
+    if ms is None:
+        return ""
+    s = max(0, int(round(float(ms) / 1000.0)))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
+
+def frame_coverage_row(c):
+    status = c.get("frameStatus")
+    if not status:
+        return None
+    code = str(status)
+    if code == "available":
+        detail = f"{c.get('frameItems', 0)} 处"
+        rng = c.get("frameRange") or {}
+        if rng.get("fromMs") is not None and rng.get("toMs") is not None:
+            detail += f" · {fmt_hms(rng.get('fromMs'))}–{fmt_hms(rng.get('toMs'))}"
+        return ["画面内容", "可用", detail]
+    labels = {
+        "failed": ("提取失败", "未计入"),
+        "unavailable": ("本机不可用", "未计入"),
+        "skipped": ("未采集", "未计入"),
+        "empty": ("未识别到文字", "0 处"),
+        "disabled": ("未启用", "—"),
+        "not_collected": ("未采集", "—"),
+    }
+    label, detail = labels.get(code, ("未采集", "—"))
+    return ["画面内容", label, detail]
+
+
 def coverage_table(doc, coverage):
     c = coverage or {}
     rows = [
         ["课程讲解内容", "可用" if c.get("transcriptAvailable") else "未取得", f"{c.get('transcriptSegments', 0)} 条片段"],
+    ]
+    frame_row = frame_coverage_row(c)
+    if frame_row:
+        rows.append(frame_row)
+    rows.extend([
         ["视频简介", "可用" if c.get("descriptionAvailable") else "未取得或过短", "来自视频信息"],
         ["弹幕", "已取得" if c.get("danmakuAvailable") else "接口不可用", f"{c.get('danmakuItems', 0)} 条"],
         ["热评", "已取得" if c.get("commentsAvailable") else "接口不可用", f"{c.get('commentItems', 0)} 条"],
-    ]
+    ])
     table(doc, ["资料", "状态", "数量"], rows, widths=[3.2, 5.0, 8.2])
     if c.get("note"):
         para(doc, c["note"], size=9, color=MUTED, italic=True)
@@ -493,7 +530,10 @@ def render_video(doc, data):
     coverage_table(doc, data.get("coverage"))
     if data.get("coverage", {}).get("note"):
         callout(doc, "先看覆盖范围，再使用结论", [data["coverage"]["note"]])
-    para(doc, "说明：本笔记根据课程讲解整理，并附上结合视频知识点的拓展。自动识别可能有少量误差；拓展是额外的学习帮助，不代表讲师原话。", size=8.5, color=MUTED)
+    frame_hint = ""
+    if (data.get("coverage") or {}).get("frameAvailable"):
+        frame_hint = "；标注为“画面”的引用来自视频画面中的文字提取，可能存在识别误差，不等同于讲师原话"
+    para(doc, "说明：本笔记根据课程讲解整理，并附上结合视频知识点的拓展。自动识别可能有少量误差；拓展是额外的学习帮助，不代表讲师原话" + frame_hint + "。", size=8.5, color=MUTED)
 
 
 def render_section(doc, data):

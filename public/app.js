@@ -1,10 +1,12 @@
 import { chooseSummaryTarget, lessonDisplayTitle } from './summary-select.js'
 import { parseRichText } from './rich-text.js'
+import { cleanCoverageNote, frameEvidenceLabel } from './coverage-view.js'
 
 const $ = (selector) => document.querySelector(selector)
 const STAGES = [
   ['fetching', '读取视频资料'],
   ['transcribing', '识别课程讲解'],
+  ['frames', '提取画面文字'],
   ['evidence', '整理证据'],
   ['summarizing', '生成知识总结'],
   ['validating', '校验证据引用'],
@@ -548,10 +550,12 @@ function showCurrentPending(current) {
   $('#emptySummaryText').textContent = `已看到《${current.title}》。正在核对视频并建立这一课的实时笔记；确认后会只显示当前视频的草稿和终版。`
 }
 
-function stageItems(currentStage) {
+function stageItems(currentStage, progress = null) {
   const list = $('#stageList')
   list.replaceChildren()
   const currentIndex = STAGES.findIndex(([key]) => key === currentStage)
+  const frameStatus = progress?.frameStatus
+  const frameSkipped = frameStatus && ['disabled', 'unavailable', 'skipped', 'failed'].includes(frameStatus)
   STAGES.forEach(([key, label], index) => {
     const li = el('li', 'stage')
     let status = 'is-pending'
@@ -559,6 +563,10 @@ function stageItems(currentStage) {
     else if (currentStage === 'completed') status = 'is-done'
     else if (index < currentIndex) status = 'is-done'
     else if (index === currentIndex) status = 'is-active'
+    if (key === 'frames' && frameSkipped && !['completed', 'error', 'frames'].includes(currentStage)) {
+      status = 'is-pending'
+      li.classList.add('is-skipped')
+    }
     li.classList.add(status)
     li.dataset.stage = key
     li.append(el('span', 'stage-dot'))
@@ -631,7 +639,7 @@ function renderProgress(job) {
   $('#summaryBadge').textContent = badgeText
   $('#summaryBadge').className = badgeClass
   $('#summaryTitle').textContent = '知识正在成形'
-  stageItems(stage)
+  stageItems(stage, progress)
   renderLiveDraft(job.videoId)
 
   const chips = $('#evidenceChips')
@@ -646,6 +654,12 @@ function renderProgress(job) {
     }
     add(counts.description ? '简介' : '无简介', counts.description ? '可用' : '缺失')
     add('讲解内容', counts.transcript || 0)
+    const frameChipText = frameEvidenceLabel({ count: counts.frames || 0, status: progress.frameStatus, range: progress.frameRange })
+    if (frameChipText) {
+      const frameChip = el('span', 'evidence-chip', frameChipText)
+      if (progress.frameReason && ['failed', 'unavailable', 'skipped'].includes(progress.frameStatus)) frameChip.title = progress.frameReason
+      chips.append(frameChip)
+    }
     add('弹幕', counts.danmaku || 0)
     add('评论', counts.comments || 0)
     if (progress.transcriptSource === 'local-asr') chips.append(el('span', 'evidence-chip', '自动识别可能有少量误差'))
@@ -684,7 +698,8 @@ function renderNote(value) {
       : '终版正在修订：完整讲解已收到，正在校正前面的实时草稿。'
   } else if (finalVersion) {
     revisionNote.hidden = false
-    revisionNote.textContent = '终版：已对照完整讲解校正，并为每个知识主题附上结合视频知识点的拓展。'
+    const frameBit = value.coverage?.frameAvailable ? '和视频画面内容' : ''
+    revisionNote.textContent = `终版：已对照完整讲解${frameBit}校正，并为每个知识主题附上结合视频知识点的拓展。`
   } else revisionNote.hidden = true
   const signature = JSON.stringify([value.videoId, n.summary, n.takeaways?.length, n.sections?.length, n.sections, n.finalVersion, value.coverage?.note, value.session?.status, value.documentId, liveForNote?.status || ''])
   // SSE 会周期性重发状态。内容没变时不要重建 <details>，否则用户展开的主题会被收起。
@@ -767,9 +782,7 @@ function renderNote(value) {
     sections.append(details)
   })
   sections.hidden = !(n.sections || []).length
-  $('#noteCoverage').textContent = String(value.coverage?.note || '')
-    .replace(/本地语音转写|语音转写|机器转写|自动转写|转写/g, '课程讲解')
-    .replace(/字幕|章节正文/g, '讲解内容')
+  $('#noteCoverage').textContent = cleanCoverageNote(value.coverage?.note)
   $('#deliveryStatus').textContent = value.session?.stale
     ? '页面与 Word 已更新 · DSH 会话中仍是上一版附件'
     : value.session?.status === 'delivered'
@@ -853,6 +866,29 @@ function syncSettingsForm() {
   $('#providerMessage').className = 'inline-message'
   $('#advancedMessage').textContent = ''
   $('#advancedMessage').className = 'inline-message'
+  const vision = appState.vision || {}
+  const visionToggle = $('#visionToggle')
+  if (visionToggle) {
+    visionToggle.checked = vision.enabled !== false && vision.mode !== 'off'
+    visionToggle.disabled = Boolean(vision.mode === 'off' || !vision.available)
+  }
+  const visionStatus = $('#visionAvailability')
+  if (visionStatus) {
+    if (vision.mode === 'off') visionStatus.textContent = '配置中已关闭'
+    else if (vision.available) visionStatus.textContent = '本地已就绪'
+    else visionStatus.textContent = '本地依赖未安装'
+  }
+  const visionHint = $('#visionHint')
+  if (visionHint) {
+    if (vision.mode === 'off') visionHint.textContent = '配置文件中 vision 已设为 off，需要修改配置并重启后台后才能启用。'
+    else if (vision.available) visionHint.textContent = '从视频画面按变化提取 PPT、板书、公式和代码文字，只在本机识别，不上传视频画面；只有识别出的文字会作为证据交给已配置的模型。下一节课程开始生效。'
+    else visionHint.textContent = `尚未安装画面采集依赖：${vision.reason || '缺少 yt-dlp、ffmpeg 或本地文字识别'}。可运行 scripts\\setup_vision.ps1 安装后重启后台。`
+  }
+  const visionMessage = $('#visionMessage')
+  if (visionMessage) {
+    visionMessage.textContent = ''
+    visionMessage.className = 'inline-message'
+  }
 }
 
 function openSettings() {
@@ -991,6 +1027,30 @@ async function testProviderConnection() {
   }
 }
 
+async function saveVision() {
+  const button = $('#saveVision')
+  const message = $('#visionMessage')
+  const value = Boolean($('#visionToggle').checked)
+  if (!button || !message) return
+  setBusy(button, true, '正在保存…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const next = await api('/api/settings', { method: 'PATCH', body: { vision: value } })
+    acceptState(next)
+    syncSettingsForm()
+    const text = value ? '已启用画面文字提取，下一节课程开始生效。' : '已关闭画面文字提取，下一节课程开始生效。'
+    message.textContent = text
+    message.classList.add('is-ok')
+    toast(text)
+  } catch (error) {
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
 async function saveAdvanced() {
   const button = $('#saveAdvanced')
   const message = $('#advancedMessage')
@@ -1093,6 +1153,7 @@ function bind() {
   $('#saveProvider').addEventListener('click', saveProvider)
   $('#testProvider').addEventListener('click', testProviderConnection)
   $('#saveAdvanced').addEventListener('click', saveAdvanced)
+  $('#saveVision').addEventListener('click', saveVision)
   $('#shutdownButton').addEventListener('click', shutdown)
   $('#cancelDelete').addEventListener('click', () => { if (!deleteBusy) $('#deleteDialog').close() })
   $('#confirmDelete').addEventListener('click', confirmDelete)

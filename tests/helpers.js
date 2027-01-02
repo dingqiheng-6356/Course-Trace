@@ -107,6 +107,9 @@ export class FakeAnalyzer {
       onLive({ type: 'finalizing', videoId, message: '正在修订终版' })
     }
     const focus = t?.id || evidence[0].id
+    const f = evidence.find((e) => e.kind === 'frame')
+    const points = [{ text: t ? t.text : '视频简介给出了本课的学习范围。', evidenceIds: [t?.id || evidence[0].id] }]
+    if (f) points.push({ text: `画面显示：${f.text}`, evidenceIds: [f.id] })
     return {
       note: {
         summary: `${classification.subjectLabel} 课程：${snapshot.title}`,
@@ -114,7 +117,7 @@ export class FakeAnalyzer {
         keywords: ['React', 'Hooks'],
         sections: [{
           title: '核心知识',
-          points: [{ text: t ? t.text : '视频简介给出了本课的学习范围。', evidenceIds: [t?.id || evidence[0].id] }],
+          points,
           extensions: [{
             title: '把 Hook 想成状态的小盒子',
             body: t
@@ -134,7 +137,7 @@ export class FakeAnalyzer {
                   '| 基本类型的值 | 相等 |',
                 ].join('\n')
               : '结合简介给出的学习范围，可以把它想成一张先看目标、再决定路线的地图。',
-            evidenceIds: [focus],
+            evidenceIds: f ? [focus, f.id] : [focus],
           }],
         }],
         pitfalls: [{ text: '不要脱离依赖数组讨论 effect 的重新执行。', evidenceIds: [t?.id || evidence[0].id] }],
@@ -146,11 +149,11 @@ export class FakeAnalyzer {
   }
 }
 
-export async function makeService({ bili = new FakeBili(), analyzer = new FakeAnalyzer(), deliver = async () => ({ status: 'delivered', memory: { status: 'requested' } }), configExtra = {}, python = findPython() } = {}) {
+export async function makeService({ bili = new FakeBili(), analyzer = new FakeAnalyzer(), deliver = async () => ({ status: 'delivered', memory: { status: 'requested' } }), configExtra = {}, python = findPython(), frameCapture = null, visionEnabled = true } = {}) {
   const base = tempRoot('service')
   const config = resolveConfig({ dataDir: join(base, 'data'), libraryDir: join(base, '课程库'), retryBaseMs: 1, ...configExtra })
   mkdirSync(config.dataDir, { recursive: true })
   const store = new TraceStore(join(config.dataDir, 'coursetrace.db'))
-  const service = new CourseTraceService({ store, config, bili, analyzer, deliver, scriptPath, python })
+  const service = new CourseTraceService({ store, config, bili, analyzer, deliver, scriptPath, python, frameCapture, visionEnabled })
   return { base, config, store, service, bili, analyzer, deliver }
 }

@@ -237,6 +237,22 @@
           </div>
         </section>
 
+        <section class="setting-section">
+          <div class="setting-title">
+            <h3>视频画面理解</h3>
+            <span id="visionAvailability" class="save-state"></span>
+          </div>
+          <p id="visionHint" class="setting-help">从视频画面按变化提取 PPT、板书、公式和代码文字，与老师讲解对照；只在本机识别，不上传视频画面。</p>
+          <label class="check-field" for="visionToggle">
+            <input id="visionToggle" type="checkbox">
+            <span>启用画面文字提取</span>
+          </label>
+          <div class="inline-actions">
+            <button id="saveVision" class="button secondary small" type="button">保存画面设置</button>
+            <span id="visionMessage" class="inline-message" role="status"></span>
+          </div>
+        </section>
+
         <section class="setting-section lifecycle-section">
           <div>
             <h3>后台服务</h3>

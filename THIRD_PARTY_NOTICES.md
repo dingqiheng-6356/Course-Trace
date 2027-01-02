@@ -31,3 +31,5 @@ SOFTWARE.
 ```
 
 The Word renderer in this repository is a new implementation using python-docx. It does not bundle that package's scripts. `dsh-memory-evolve` is used at runtime only through its installed DSH tools and is not redistributed here.
+
+Optional local dependencies (`faster-whisper`, `yt-dlp`, `imageio-ffmpeg`, and optionally `rapidocr_onnxruntime`) are installed by the user's own setup scripts into `.runtime` and are not redistributed with this repository. Windows built-in OCR is used through the operating system API and is not bundled.

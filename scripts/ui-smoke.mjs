@@ -1,13 +1,15 @@
 // 真实 Chrome（无头）对正在运行的本地页面做一次交互冒烟测试。会临时切换开关和
 // 轮询间隔，结束后恢复为 10 秒与开启状态。不读取或填写模型 API Key。
 import { spawn, execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:net'
 
 const chrome = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 const base = process.env.COURSETRACE_URL || 'http://127.0.0.1:8787'
+const shotDir = process.env.COURSETRACE_SMOKE_DIR || join(process.cwd(), 'data')
+mkdirSync(shotDir, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitState(predicate, timeoutMs = 4000) {
   const until = Date.now() + timeoutMs
@@ -132,14 +134,17 @@ try {
   await sleep(200)
   const dialogOpen = await evaluate(`document.querySelector('#settingsDialog').open`)
   if (!dialogOpen) throw new Error('设置按钮没有打开设置对话框')
+  const visionControl = await evaluate(`({ present: Boolean(document.querySelector('#visionToggle')), status: document.querySelector('#visionAvailability')?.textContent || '', label: document.querySelector('label[for="visionToggle"]')?.innerText || '' })`)
+  if (!visionControl.present || !visionControl.status) throw new Error('设置对话框缺少视频画面理解开关')
   await evaluate(`document.querySelector('#closeSettings').click()`)
+  const coverageText = await evaluate(`document.querySelector('#noteCoverage')?.textContent || ''`)
 
   const shot = await send('Page.captureScreenshot', { format: 'png' })
-  writeFileSync(join(process.cwd(), 'data', 'ui-live.png'), Buffer.from(shot.data, 'base64'))
+  writeFileSync(join(shotDir, 'ui-live.png'), Buffer.from(shot.data, 'base64'))
   await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
   await sleep(250)
   const libraryShot = await send('Page.captureScreenshot', { format: 'png' })
-  writeFileSync(join(process.cwd(), 'data', 'ui-library.png'), Buffer.from(libraryShot.data, 'base64'))
+  writeFileSync(join(shotDir, 'ui-library.png'), Buffer.from(libraryShot.data, 'base64'))
   // 故障注入：让 SSE 永远连不上，但普通 HTTP 仍可用。页面必须自己补拉状态，
   // 不能停在“0 秒/上次 10:46:12”。这是“连接没断但永远没有新状态”的回归测试。
   await send('Network.enable')
@@ -166,7 +171,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, coverageText, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }
