@@ -190,6 +190,66 @@ try {
     await evaluate(`(() => { document.querySelector('#askClear')?.click(); })()`)
   }
 
+  // 知识图谱：面板必须存在；只有显式开启隔离冒烟时才触发构建（会调用模型）。
+  const graphPanel = await evaluate(`({ build: Boolean(document.querySelector('#graphBuild')), input: Boolean(document.querySelector('#graphSearchInput')), visual: Boolean(document.querySelector('#graphVisual')), detail: Boolean(document.querySelector('#graphDetail')) })`)
+  if (!graphPanel.build || !graphPanel.input || !graphPanel.visual || !graphPanel.detail) throw new Error('知识图谱面板缺少必要控件')
+  let graphCheck = null
+  if (process.env.COURSETRACE_SMOKE_GRAPH === '1') {
+    await evaluate(`document.querySelector('#graphBuild').click()`)
+    let built = null
+    for (let i = 0; i < 80; i++) {
+      await sleep(250)
+      built = await evaluate(`(() => {
+        const badge = document.querySelector('#graphBadge')?.textContent || ''
+        const err = document.querySelector('#graphError')?.hidden === false ? document.querySelector('#graphError').textContent : ''
+        return { badge, err, nodes: document.querySelectorAll('#graphVisual .graph-node').length, edges: document.querySelectorAll('#graphVisual .graph-edge').length, inferred: document.querySelectorAll('#graphVisual .graph-edge.is-inferred').length, explicit: document.querySelectorAll('#graphVisual .graph-edge.is-explicit').length, list: document.querySelectorAll('#graphList .graph-list-item').length }
+      })()`)
+      if (built.nodes >= 2 || built.err) break
+    }
+    if (!built || built.nodes < 2) throw new Error('知识图谱没有渲染概念：' + JSON.stringify(built))
+    if (!built.inferred || !built.explicit) throw new Error('图谱视图没有区分明确关系与 AI 推断：' + JSON.stringify(built))
+    await evaluate(`(() => { const i=document.querySelector('#graphSearchInput'); i.value='依赖数组'; document.querySelector('#graphSearchForm').requestSubmit(); })()`)
+    let searched = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(150)
+      searched = await evaluate(`({ count: document.querySelectorAll('#graphList .graph-list-item').length, text: document.querySelector('#graphList')?.innerText || '' })`)
+      if (searched.count >= 1 && /依赖/.test(searched.text)) break
+    }
+    if (!searched || searched.count < 1) throw new Error('图谱概念搜索没有结果：' + JSON.stringify(searched))
+    await evaluate(`document.querySelector('#graphList .graph-list-item').click()`)
+    let detail = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(150)
+      detail = await evaluate(`(() => {
+        const box = document.querySelector('#graphDetail')
+        return { text: box?.innerText || '', edgeCards: box?.querySelectorAll('.graph-edge-card').length || 0, sourceCards: box?.querySelectorAll('.graph-source-card').length || 0, explicit: box?.querySelectorAll('.graph-origin.is-explicit').length || 0, inferred: box?.querySelectorAll('.graph-origin.is-inferred').length || 0 }
+      })()`)
+      if (detail.edgeCards >= 1 && detail.sourceCards >= 1) break
+    }
+    if (!detail || detail.edgeCards < 1 || detail.sourceCards < 1) throw new Error('图谱概念详情缺少关系或来源：' + JSON.stringify(detail))
+    if (!detail.explicit || !detail.inferred) throw new Error('概念详情没有区分笔记明确与 AI 推断：' + JSON.stringify(detail))
+    if (!/笔记明确提到/.test(detail.text) || !/AI 推断/.test(detail.text)) throw new Error('概念详情缺少来源性质文案：' + detail.text.slice(0, 300))
+    const cardsBeforeIgnore = detail.edgeCards
+    await evaluate(`document.querySelector('#graphDetail .graph-edge-card .is-ignore').click()`)
+    let afterIgnore = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      afterIgnore = await evaluate(`({ edgeCards: document.querySelectorAll('#graphDetail .graph-edge-card').length, text: document.querySelector('#graphDetail')?.innerText || '' })`)
+      if (afterIgnore.edgeCards < cardsBeforeIgnore) break
+    }
+    if (!afterIgnore || afterIgnore.edgeCards >= cardsBeforeIgnore) throw new Error('忽略图谱关系后详情没有更新：' + JSON.stringify({ cardsBeforeIgnore, afterIgnore }))
+    await evaluate(`document.querySelector('#graphDetail .graph-source-card .graph-mini-button').click()`)
+    let jumped = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      jumped = await evaluate(`({ visible: !document.querySelector('#notePreview').hidden, title: document.querySelector('#noteTitle')?.textContent || '', focused: Boolean(document.querySelector('#noteSections details.is-source-focus')), summaryTitle: document.querySelector('#summaryTitle')?.textContent || '' })`)
+      if (jumped.visible && /React/.test(jumped.title)) break
+    }
+    if (!jumped || !jumped.visible || !/React/.test(jumped.title)) throw new Error('图谱来源没有打开对应笔记：' + JSON.stringify(jumped))
+    if (jumped.summaryTitle !== '知识总结') throw new Error('图谱跳转干扰了实时总结面板：' + jumped.summaryTitle)
+    graphCheck = { built, searched: { count: searched.count }, detail: { edgeCards: detail.edgeCards, sourceCards: detail.sourceCards, explicit: detail.explicit, inferred: detail.inferred }, afterIgnore: { edgeCards: afterIgnore.edgeCards }, jumped }
+  }
+
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(join(shotDir, 'ui-live.png'), Buffer.from(shot.data, 'base64'))
   await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
@@ -222,7 +282,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, graphPanel, graphCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }

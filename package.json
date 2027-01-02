@@ -1,6 +1,6 @@
 {
   "name": "coursetrace",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "CourseTrace：独立运行的 B 站课程助手，含实时轮询/总结控制台、模型 API 设置、按学科生成有证据的 Word 笔记和可选 DSH 会话交付。",
   "type": "module",
   "main": "lib/index.js",

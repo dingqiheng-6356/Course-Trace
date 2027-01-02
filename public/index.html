@@ -208,6 +208,44 @@
       <div id="askThread" class="ask-thread" aria-live="polite"></div>
     </section>
 
+    <section class="panel graph-panel" aria-labelledby="graphTitle">
+      <header class="panel-head library-head">
+        <div>
+          <p class="eyebrow">知识图谱</p>
+          <h2 id="graphTitle">跨课程概念与先修关系</h2>
+        </div>
+        <div class="graph-head-actions">
+          <span id="graphBadge" class="badge neutral">尚未构建</span>
+          <button id="graphBuild" class="button primary small" type="button">构建 / 更新图谱</button>
+        </div>
+      </header>
+      <p class="graph-help">从已整理笔记抽取概念、别名与先修/组成/相关/易混淆关系，明确区分“笔记明确提到”和“AI 推断”，每条关系都能回到原笔记与时间点。图谱只在点击“构建 / 更新图谱”时调用已配置模型，并按内容哈希跳过未变化笔记；不会修改原笔记。</p>
+      <div class="graph-toolbar">
+        <form id="graphSearchForm" class="graph-search-form" novalidate>
+          <label class="sr-only" for="graphSearchInput">按概念名或别名搜索</label>
+          <input id="graphSearchInput" class="graph-search-input" type="text" maxlength="60" autocomplete="off" placeholder="搜索概念名或别名，例如：依赖数组">
+          <button id="graphSearchBtn" class="button secondary small" type="submit">搜索</button>
+        </form>
+        <button id="graphReset" class="button secondary small" type="button">显示全部</button>
+      </div>
+      <p id="graphProgress" class="graph-progress" role="status">正在检查图谱状态…</p>
+      <p id="graphError" class="field-error" role="alert" hidden></p>
+      <div id="graphEmpty" class="graph-empty" hidden>
+        <strong id="graphEmptyTitle">还没有知识图谱</strong>
+        <p id="graphEmptyText">点击右上角“构建 / 更新图谱”，从已整理笔记中抽取概念与关系。首次构建会调用你已配置的文字模型，只发送每篇笔记所需片段。</p>
+      </div>
+      <div id="graphContent" class="graph-layout" hidden>
+        <div class="graph-main">
+          <div id="graphVisual" class="graph-visual" aria-label="概念关系可视化"></div>
+          <div id="graphList" class="graph-list"></div>
+        </div>
+        <aside id="graphDetail" class="graph-detail" aria-live="polite">
+          <p class="graph-detail-empty">点击概念或关系，查看定义、别名、出现课程、证据片段与相邻关系。</p>
+        </aside>
+      </div>
+      <div id="graphMerges" class="graph-merges" hidden></div>
+    </section>
+
     <p id="footerHint" class="page-foot">本地处理 · 关闭此标签页后，课程观察仍会继续运行。可在设置里退出后台服务。</p>
   </main>
 

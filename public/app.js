@@ -47,6 +47,16 @@ let deleteBusy = false
 let askHistory = []
 let askPending = false
 let askTurnSeq = 0
+let graphInitialized = false
+let graphStatusData = null
+let graphData = null
+let graphSelectedId = null
+let graphDetail = null
+let graphQuery = ''
+let graphPollTimer = null
+let graphBuildWasRunning = false
+let graphBuildPending = false
+const SVG_NS = 'http://www.w3.org/2000/svg'
 // 页面不把 SSE 当作唯一真相来源：一条连接可能被休眠、后台节流或半开 TCP 悄悄卡住。
 // 正常情况下 SSE 仍是即时的；超过这个时间没有任何状态/心跳，就用普通 HTTP 补拉。
 const STATE_STALE_MS = 10000
@@ -206,6 +216,10 @@ function acceptState(next) {
   lastStateContactAt = Date.now()
   $('#disconnected').hidden = true
   render()
+  if (!graphInitialized) {
+    graphInitialized = true
+    loadGraphInitial()
+  }
   return true
 }
 
@@ -1333,6 +1347,10 @@ async function confirmDelete() {
     renderedNote = null
     renderedNoteSignature = ''
     await refreshState()
+    if (graphInitialized) {
+      refreshGraphStatus()
+      loadGraphOverview(graphQuery)
+    }
     toast(result.message || '笔记已删除')
   } catch (error) {
     const message = $('#deleteError')
@@ -1606,6 +1624,442 @@ function clearAskThread() {
   setAskBadge('待提问', 'badge neutral')
 }
 
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag)
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value))
+  return node
+}
+
+function graphVerifySpan(label, status) {
+  const cls = ['verified', 'partial', 'unsupported', 'unverified'].includes(status) ? status : 'unverified'
+  return el('span', `graph-verify is-${cls}`, label || '尚未核验')
+}
+
+function graphOriginSpan(edge) {
+  const cls = edge.origin === 'explicit' ? 'explicit' : 'inferred'
+  return el('span', `graph-origin is-${cls}`, edge.originLabel || (cls === 'explicit' ? '笔记明确提到' : 'AI 推断'))
+}
+
+function showGraphError(message) {
+  const box = $('#graphError')
+  if (!box) return
+  box.textContent = message || ''
+  box.hidden = !message
+}
+
+function renderGraphStatus(res) {
+  const g = res?.graph || {}
+  const badge = $('#graphBadge')
+  const progress = $('#graphProgress')
+  const buildBtn = $('#graphBuild')
+  const building = Boolean(g.building)
+  if (badge) {
+    if (building) {
+      badge.textContent = g.progress?.total ? `构建中 ${g.progress.done}/${g.progress.total}` : '构建中'
+      badge.className = 'badge is-busy'
+    } else if (g.error || res?.ok === false) {
+      badge.textContent = g.nodes ? `已构建 ${g.nodes} 概念` : '构建失败'
+      badge.className = g.nodes ? 'badge is-warn' : 'badge is-error'
+    } else if (g.built || g.nodes) {
+      badge.textContent = `已构建 ${g.nodes} 概念`
+      badge.className = g.needsUpdate ? 'badge is-warn' : 'badge'
+    } else {
+      badge.textContent = '尚未构建'
+      badge.className = 'badge neutral'
+    }
+  }
+  if (buildBtn) {
+    buildBtn.disabled = building || !connected
+    buildBtn.classList.toggle('is-busy', building)
+    buildBtn.textContent = building ? '正在构建…' : '构建 / 更新图谱'
+  }
+  if (progress) {
+    if (building) {
+      const p = g.progress || {}
+      progress.textContent = `${p.message || '正在构建图谱…'}${p.total ? `（${p.done || 0}/${p.total}）` : ''}`
+    } else if (g.error || res?.ok === false) {
+      progress.textContent = g.builtAt ? `上次成功构建：${formatClock(g.builtAt)} · ${g.nodes || 0} 个概念 · ${g.edges || 0} 条关系` : '图谱尚未成功构建'
+    } else if (g.built || g.nodes) {
+      const pending = g.plan ? Number(g.plan.added || 0) + Number(g.plan.changed || 0) + Number(g.plan.deleted || 0) : 0
+      progress.textContent = `共 ${g.nodes || 0} 个概念 · ${g.edges || 0} 条关系 · 已处理 ${g.processedNotes || 0} 篇笔记${g.builtAt ? ` · 上次构建 ${formatClock(g.builtAt)}` : ''}${g.needsUpdate ? ` · ${pending ? `${pending} 篇笔记有变化` : '笔记有变化'}，点击“构建 / 更新图谱”` : ''}`
+    } else if (g.needsUpdate && g.plan) {
+      const pending = Number(g.plan.added || 0) + Number(g.plan.changed || 0)
+      progress.textContent = `有 ${pending} 篇笔记可以构建图谱；首次构建会调用已配置的文字模型。`
+    } else {
+      progress.textContent = '还没有知识图谱；点击“构建 / 更新图谱”开始。'
+    }
+  }
+  if (g.error || res?.ok === false) showGraphError(`图谱错误：${g.error || res?.error || '未知错误'}`)
+  else showGraphError('')
+}
+
+function scheduleGraphPoll() {
+  clearTimeout(graphPollTimer)
+  graphPollTimer = setTimeout(() => { graphPollTimer = null; refreshGraphStatus({ fromPoll: true }) }, 600)
+}
+
+async function refreshGraphStatus({ fromPoll = false } = {}) {
+  try {
+    const res = await api('/api/graph/status', { timeoutMs: 8000 })
+    graphStatusData = res
+    renderGraphStatus(res)
+    const building = Boolean(res?.graph?.building)
+    if (building) {
+      graphBuildWasRunning = true
+      scheduleGraphPoll()
+      return
+    }
+    clearTimeout(graphPollTimer)
+    graphPollTimer = null
+    if (graphBuildWasRunning && !fromPoll) graphBuildWasRunning = true
+    if (graphBuildWasRunning) {
+      graphBuildWasRunning = false
+      graphBuildPending = false
+      await loadGraphOverview(graphQuery)
+      if (res?.graph?.error) toast(`图谱构建失败：${res.graph.error}`, true)
+      else toast('知识图谱已更新')
+      if (graphSelectedId) await selectGraphConcept(graphSelectedId, { silent: true })
+    }
+  } catch (error) {
+    clearTimeout(graphPollTimer)
+    graphPollTimer = null
+    if (!fromPoll) {
+      const progress = $('#graphProgress')
+      if (progress) progress.textContent = `图谱状态读取失败：${error.message}`
+    }
+  }
+}
+
+function renderGraphList(nodes) {
+  const list = $('#graphList')
+  if (!list) return
+  list.replaceChildren()
+  for (const node of nodes) {
+    const button = el('button', 'graph-list-item' + (graphSelectedId === node.id ? ' is-selected' : ''))
+    button.type = 'button'
+    button.dataset.id = node.id
+    const title = el('div', 'graph-source-head')
+    title.append(el('strong', '', node.name))
+    title.append(graphVerifySpan(node.verificationLabel, node.verificationStatus))
+    button.append(title)
+    const bits = [node.definition || '暂无简短定义']
+    if ((node.aliases || []).length) bits.push(`别名：${node.aliases.join('、')}`)
+    button.append(el('span', '', bits.join(' · ')))
+    button.append(el('span', '', `${(node.subjects || []).join('、') || '未分类'} · 出现 ${node.occurrenceCount} 处 · ${node.edgeCount || 0} 条关系`))
+    button.addEventListener('click', () => selectGraphConcept(node.id))
+    list.append(button)
+  }
+}
+
+function renderGraphSvg(nodes, edges) {
+  const box = $('#graphVisual')
+  if (!box) return
+  box.replaceChildren()
+  const width = 960, height = 420, cx = 480, cy = 205
+  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `概念关系图，共 ${nodes.length} 个概念` })
+  const defs = svgEl('defs')
+  const marker = svgEl('marker', { id: 'graph-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' })
+  marker.append(svgEl('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: '#8fa697' }))
+  defs.append(marker)
+  svg.append(defs)
+  const n = nodes.length
+  const positions = new Map()
+  nodes.forEach((node, index) => {
+    let x = cx, y = cy
+    if (n > 1) {
+      const angle = (Math.PI * 2 * index) / n - Math.PI / 2
+      const rx = Math.min(395, 175 + n * 13)
+      const ry = Math.min(165, 95 + n * 5)
+      x = cx + Math.cos(angle) * rx
+      y = cy + Math.sin(angle) * ry
+    }
+    positions.set(node.id, { x, y })
+  })
+  const edgeLayer = svgEl('g')
+  for (const edge of edges) {
+    const a = positions.get(edge.from)
+    const b = positions.get(edge.to)
+    if (!a || !b) continue
+    const line = svgEl('line', {
+      x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+      class: `graph-edge is-${edge.origin === 'explicit' ? 'explicit' : 'inferred'}`,
+    })
+    if (edge.directed) line.setAttribute('marker-end', 'url(#graph-arrow)')
+    const tip = svgEl('title')
+    tip.textContent = `${edge.fromName} → ${edge.toName} · ${edge.typeLabel} · ${edge.originLabel}`
+    line.append(tip)
+    edgeLayer.append(line)
+  }
+  const nodeLayer = svgEl('g')
+  for (const node of nodes) {
+    const pos = positions.get(node.id)
+    const group = svgEl('g', { class: `graph-node is-${node.verificationStatus || 'unverified'}${graphSelectedId === node.id ? ' is-selected' : ''}`, 'data-id': node.id, tabindex: '0', role: 'button' })
+    group.append(svgEl('circle', { cx: pos.x.toFixed(1), cy: pos.y.toFixed(1), r: n > 24 ? '17' : '22' }))
+    const label = node.name.length > 9 ? node.name.slice(0, 8) + '…' : node.name
+    const text = svgEl('text', { x: pos.x.toFixed(1), y: (pos.y + (n > 24 ? 30 : 36)).toFixed(1) })
+    text.textContent = label
+    group.append(text)
+    const tip = svgEl('title')
+    tip.textContent = `${node.name}${(node.aliases || []).length ? `（别名：${node.aliases.join('、')}）` : ''} · ${node.verificationLabel || '尚未核验'}`
+    group.append(tip)
+    group.addEventListener('click', () => selectGraphConcept(node.id))
+    group.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectGraphConcept(node.id) } })
+    nodeLayer.append(group)
+  }
+  svg.append(edgeLayer, nodeLayer)
+  box.append(svg)
+}
+
+function highlightGraphSelection() {
+  for (const node of document.querySelectorAll('#graphVisual .graph-node')) node.classList.toggle('is-selected', node.getAttribute('data-id') === graphSelectedId)
+  for (const node of document.querySelectorAll('#graphList .graph-list-item')) node.classList.toggle('is-selected', node.dataset.id === graphSelectedId)
+}
+
+function renderGraphDetail(concept) {
+  const box = $('#graphDetail')
+  if (!box) return
+  box.replaceChildren()
+  if (!concept) {
+    box.append(el('p', 'graph-detail-empty', '点击概念或关系，查看定义、别名、出现课程、证据片段与相邻关系。'))
+    return
+  }
+  box.append(el('h3', '', concept.name))
+  if ((concept.aliases || []).length) box.append(el('p', 'graph-detail-aliases', `别名：${concept.aliases.join('、')}`))
+  box.append(el('p', 'graph-detail-def', concept.definition || '暂无简短定义。'))
+  const meta = el('div', 'graph-detail-meta')
+  for (const subject of concept.subjects || []) meta.append(el('span', 'subject-tag', subject))
+  meta.append(graphVerifySpan(concept.verificationLabel, concept.verificationStatus))
+  meta.append(el('span', '', `出现 ${concept.occurrenceCount} 处 · ${concept.videoCount} 篇笔记`))
+  box.append(meta)
+  if (concept.firstSeen?.videoId) {
+    const first = concept.firstSeen
+    box.append(el('p', 'graph-source-meta', `首次出现：${first.subject || '未分类'} · ${first.lessonTitle || ''}${first.sectionTitle ? ' · ' + first.sectionTitle : ''}${first.timeLabel ? ' · 视频 ' + first.timeLabel : ''}`))
+  }
+
+  box.append(el('h4', '', `相邻关系（${(concept.edges || []).length}）`))
+  if (!(concept.edges || []).length) {
+    box.append(el('p', 'graph-detail-empty', '暂无相邻关系。'))
+  }
+  for (const edge of concept.edges || []) {
+    const card = el('div', 'graph-edge-card')
+    const head = el('div', 'graph-edge-head')
+    head.append(el('span', 'graph-edge-title', edge.sentence || `${edge.fromName} ${edge.typeLabel} ${edge.toName}`))
+    card.append(head)
+    const badges = el('div', 'graph-edge-meta')
+    badges.append(el('span', '', edge.typeLabel || edge.type))
+    badges.append(graphOriginSpan(edge))
+    badges.append(el('span', '', `置信度：${edge.confidenceLabel || edge.confidence}`))
+    badges.append(graphVerifySpan(edge.verificationLabel, edge.verificationStatus))
+    card.append(badges)
+    if (edge.description) card.append(el('p', 'graph-edge-desc', edge.description))
+    const src = edge.source || {}
+    card.append(el('p', 'graph-source-meta', `来源：${src.subject || '未分类'} · ${src.lessonTitle || ''}${src.sectionTitle ? ' · ' + src.sectionTitle : ''}${src.timeLabel ? ' · 视频 ' + src.timeLabel : ''}${(edge.evidenceIds || []).length ? ` · 证据 ${edge.evidenceIds.join('、')}` : ''}`))
+    if (edge.quote) card.append(el('p', 'graph-source-quote', `引文：“${edge.quote}”`))
+    const actions = el('div', 'graph-inline-actions')
+    if (src.videoId) {
+      const open = el('button', 'graph-mini-button', '打开对应笔记')
+      open.type = 'button'
+      open.addEventListener('click', () => openAskSource({ videoId: src.videoId, sectionIndex: Number.isInteger(src.sectionIndex) ? src.sectionIndex : null }))
+      actions.append(open)
+    }
+    const ignore = el('button', 'graph-mini-button is-ignore', '忽略此关系')
+    ignore.type = 'button'
+    ignore.addEventListener('click', () => ignoreGraphItem('edge', edge.id))
+    actions.append(ignore)
+    card.append(actions)
+    box.append(card)
+  }
+
+  box.append(el('h4', '', `出现课程与证据（${(concept.sources || []).length}）`))
+  for (const source of (concept.sources || []).slice(0, 20)) {
+    const card = el('div', 'graph-source-card')
+    const head = el('div', 'graph-source-head')
+    head.append(el('span', 'graph-source-title', `${source.lessonTitle || '课程'}${source.sectionTitle ? ' · ' + source.sectionTitle : ''}`))
+    head.append(graphVerifySpan(source.verificationLabel, source.verificationStatus))
+    card.append(head)
+    card.append(el('div', 'graph-source-meta', `${source.subject || '未分类'}${source.timeLabel ? ` · 视频 ${source.timeLabel}` : ''}${(source.evidenceIds || []).length ? ` · 证据 ${source.evidenceIds.join('、')}` : ''}`))
+    if (source.quote) card.append(el('p', 'graph-source-quote', source.quote))
+    const actions = el('div', 'graph-inline-actions')
+    const open = el('button', 'graph-mini-button', '打开对应笔记')
+    open.type = 'button'
+    open.addEventListener('click', () => openAskSource({ videoId: source.videoId, sectionIndex: Number.isInteger(source.sectionIndex) ? source.sectionIndex : null }))
+    actions.append(open)
+    card.append(actions)
+    box.append(card)
+  }
+  if ((concept.sources || []).length > 20) box.append(el('p', 'graph-detail-empty', `另有 ${concept.sources.length - 20} 处出现记录未显示。`))
+  highlightGraphSelection()
+}
+
+async function selectGraphConcept(id, { silent = false } = {}) {
+  if (!id) return
+  graphSelectedId = id
+  highlightGraphSelection()
+  if (!silent) {
+    const box = $('#graphDetail')
+    if (box) { box.replaceChildren(); box.append(el('p', 'graph-detail-empty', '正在读取概念详情…')) }
+  }
+  try {
+    const res = await api(`/api/graph/concepts/${encodeURIComponent(id)}`, { timeoutMs: 8000 })
+    if (graphSelectedId !== id) return
+    if (!res?.ok || !res.concept) throw new Error(res?.error || '概念不存在')
+    graphDetail = res.concept
+    renderGraphDetail(res.concept)
+  } catch (error) {
+    if (graphSelectedId === id) {
+      const box = $('#graphDetail')
+      if (box) { box.replaceChildren(); box.append(el('p', 'graph-detail-empty', `读取概念失败：${error.message}`)) }
+    }
+  }
+}
+
+function renderGraphMerges(candidates) {
+  const box = $('#graphMerges')
+  if (!box) return
+  box.replaceChildren()
+  if (!(candidates || []).length) { box.hidden = true; return }
+  box.hidden = false
+  box.append(el('h3', '', `待确认的同名概念（${candidates.length}，未自动合并）`))
+  for (const candidate of candidates) {
+    const card = el('div', 'graph-merge-card')
+    card.append(el('p', '', `${candidate.reason || '同名概念未自动合并'}`))
+    for (const node of candidate.nodes || []) {
+      card.append(el('p', '', `· ${node.name}（${(node.subjects || []).join('、') || '未分类'}）：${node.definition || '暂无定义'} · 出现 ${node.occurrenceCount} 处`))
+    }
+    const actions = el('div', 'graph-inline-actions')
+    const ignore = el('button', 'graph-mini-button is-ignore', '忽略此候选')
+    ignore.type = 'button'
+    ignore.addEventListener('click', () => ignoreGraphItem('merge', candidate.key))
+    actions.append(ignore)
+    card.append(actions)
+    box.append(card)
+  }
+}
+
+function renderGraphOverview(data) {
+  graphData = data
+  if (data?.status) {
+    graphStatusData = { ok: data.status.available !== false, graph: data.status }
+    renderGraphStatus(graphStatusData)
+  }
+  const nodes = data?.nodes || []
+  const edges = data?.edges || []
+  renderGraphMerges(data?.mergeCandidates || [])
+  const content = $('#graphContent')
+  const empty = $('#graphEmpty')
+  if (!nodes.length) {
+    if (content) content.hidden = true
+    if (empty) {
+      empty.hidden = false
+      const title = $('#graphEmptyTitle')
+      const text = $('#graphEmptyText')
+      const total = Number(data?.stats?.nodes ?? graphStatusData?.graph?.nodes ?? 0)
+      const q = data?.query || graphQuery
+      if (q) {
+        title.textContent = '没有找到匹配的概念'
+        text.textContent = `没有匹配“${q}”的概念名或别名。可以换一个关键词，或点击“显示全部”查看所有概念。`
+      } else if (total > 0) {
+        title.textContent = '暂无可显示的概念'
+        text.textContent = '图谱中已有概念，但当前概览没有可展示的节点。'
+      } else if (graphStatusData?.graph?.builtAt) {
+        title.textContent = '图谱为空'
+        text.textContent = '图谱已构建，但笔记中还没有抽取到有证据的概念。可以先确认笔记内容完整，再点击“构建 / 更新图谱”。'
+      } else {
+        title.textContent = '还没有知识图谱'
+        text.textContent = '点击右上角“构建 / 更新图谱”，从已整理笔记中抽取概念与关系。首次构建会调用你已配置的文字模型，只发送每篇笔记所需片段。'
+      }
+    }
+    return
+  }
+  if (content) content.hidden = false
+  if (empty) empty.hidden = true
+  renderGraphSvg(nodes, edges)
+  renderGraphList(nodes)
+  if (graphSelectedId && !nodes.some((n) => n.id === graphSelectedId)) {
+    graphSelectedId = null
+    graphDetail = null
+    renderGraphDetail(null)
+  } else if (graphSelectedId) {
+    highlightGraphSelection()
+  }
+}
+
+async function loadGraphOverview(query = '') {
+  const q = String(query || '').trim()
+  graphQuery = q
+  try {
+    const data = await api(`/api/graph/overview?q=${encodeURIComponent(q)}`, { timeoutMs: 10000 })
+    if (!data?.ok) {
+      showGraphError(data?.error || '图谱读取失败')
+      renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, mergeCandidates: [], stats: data?.stats || {} })
+      return
+    }
+    showGraphError('')
+    renderGraphOverview(data)
+  } catch (error) {
+    showGraphError(`图谱读取失败：${error.message}`)
+    if (!graphData) renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, mergeCandidates: [], stats: {} })
+  }
+}
+
+async function loadGraphInitial() {
+  await refreshGraphStatus()
+  await loadGraphOverview('')
+}
+
+async function buildGraphNow() {
+  const errorBox = $('#graphError')
+  showGraphError('')
+  if (errorBox) errorBox.hidden = true
+  try {
+    const res = await api('/api/graph/build', { method: 'POST', body: { force: false } })
+    if (!res?.ok) throw new Error(res?.error || '无法开始构建图谱')
+    graphBuildPending = true
+    graphBuildWasRunning = true
+    pushGraphLocalProgress({ running: true, stage: 'preparing', total: 0, done: 0, message: res.message || '已开始构建图谱' })
+    await refreshGraphStatus()
+  } catch (error) {
+    if (/正在构建/.test(error.message)) {
+      graphBuildPending = true
+      graphBuildWasRunning = true
+      await refreshGraphStatus()
+    } else {
+      showGraphError(error.message)
+      const progress = $('#graphProgress')
+      if (progress) progress.textContent = `无法开始构建：${error.message}`
+    }
+  }
+}
+
+function pushGraphLocalProgress(progress) {
+  const g = graphStatusData?.graph || {}
+  graphStatusData = { ok: true, graph: { ...g, building: Boolean(progress.running), progress: { ...(g.progress || {}), ...progress } } }
+  renderGraphStatus(graphStatusData)
+}
+
+async function ignoreGraphItem(kind, key) {
+  try {
+    const res = await api('/api/graph/ignore', { method: 'POST', body: { kind, key, ignored: true } })
+    if (!res?.ok) throw new Error(res?.error || '忽略失败')
+    toast(kind === 'merge' ? '已忽略这个合并候选' : '已忽略这条关系')
+    if (graphStatusData?.graph) {
+      graphStatusData = { ...graphStatusData, graph: { ...graphStatusData.graph, ...(res.graph || {}) } }
+      renderGraphStatus(graphStatusData)
+    }
+    await loadGraphOverview(graphQuery)
+    if (graphSelectedId) await selectGraphConcept(graphSelectedId, { silent: true })
+  } catch (error) {
+    toast(error.message, true)
+  }
+}
+
+function graphSearchSubmit(event) {
+  if (event) event.preventDefault()
+  const input = $('#graphSearchInput')
+  const q = String(input?.value || '').trim()
+  loadGraphOverview(q)
+}
+
 function bind() {
   $('#enabledToggle').addEventListener('change', toggleEnabled)
   $('#settingsButton').addEventListener('click', openSettings)
@@ -1639,6 +2093,12 @@ function bind() {
   if (askForm) askForm.addEventListener('submit', submitAsk)
   const askClear = $('#askClear')
   if (askClear) askClear.addEventListener('click', clearAskThread)
+  const graphForm = $('#graphSearchForm')
+  if (graphForm) graphForm.addEventListener('submit', graphSearchSubmit)
+  const graphBuild = $('#graphBuild')
+  if (graphBuild) graphBuild.addEventListener('click', buildGraphNow)
+  const graphReset = $('#graphReset')
+  if (graphReset) graphReset.addEventListener('click', () => { const input = $('#graphSearchInput'); if (input) input.value = ''; loadGraphOverview('') })
   document.addEventListener('visibilitychange', resumeSync)
   window.addEventListener('focus', resumeSync)
   window.addEventListener('online', resumeSync)
