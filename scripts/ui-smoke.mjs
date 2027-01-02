@@ -198,17 +198,37 @@ try {
   let graphCheck = null
   if (process.env.COURSETRACE_SMOKE_GRAPH === '1') {
     await evaluate(`document.querySelector('#graphBuild').click()`)
-    let built = null
+    let graphDirectory = null
     for (let i = 0; i < 80; i++) {
       await sleep(250)
+      graphDirectory = await evaluate(`(() => {
+        const badge = document.querySelector('#graphBadge')?.textContent || ''
+        const err = document.querySelector('#graphError')?.hidden === false ? document.querySelector('#graphError').textContent : ''
+        return {
+          badge, err,
+          tabs: document.querySelectorAll('#graphSubjectTabs .graph-subject-tab').length,
+          cards: document.querySelectorAll('#graphSubjectOverview .graph-subject-card').length,
+          overviewVisible: !document.querySelector('#graphSubjectOverview').hidden,
+          graphHidden: document.querySelector('#graphContent').hidden,
+          nodes: document.querySelectorAll('#graphVisual .graph-node').length,
+        }
+      })()`)
+      if ((graphDirectory.cards >= 1 && graphDirectory.tabs >= 2) || graphDirectory.err) break
+    }
+    if (!graphDirectory || graphDirectory.cards < 1 || graphDirectory.tabs < 2) throw new Error('知识图谱没有按学科分类展示入口：' + JSON.stringify(graphDirectory))
+    if (!graphDirectory.overviewVisible || !graphDirectory.graphHidden) throw new Error('图谱默认应显示学科分类而不是混在一起的全库网图：' + JSON.stringify(graphDirectory))
+    await evaluate(`document.querySelector('#graphSubjectOverview .graph-subject-card').click()`)
+    let built = null
+    for (let i = 0; i < 60; i++) {
+      await sleep(150)
       built = await evaluate(`(() => {
         const badge = document.querySelector('#graphBadge')?.textContent || ''
         const err = document.querySelector('#graphError')?.hidden === false ? document.querySelector('#graphError').textContent : ''
-        return { badge, err, nodes: document.querySelectorAll('#graphVisual .graph-node').length, edges: document.querySelectorAll('#graphVisual .graph-edge').length, inferred: document.querySelectorAll('#graphVisual .graph-edge.is-inferred').length, explicit: document.querySelectorAll('#graphVisual .graph-edge.is-explicit').length, list: document.querySelectorAll('#graphList .graph-list-item').length }
+        return { badge, err, nodes: document.querySelectorAll('#graphVisual .graph-node').length, edges: document.querySelectorAll('#graphVisual .graph-edge').length, inferred: document.querySelectorAll('#graphVisual .graph-edge.is-inferred').length, explicit: document.querySelectorAll('#graphVisual .graph-edge.is-explicit').length, list: document.querySelectorAll('#graphList .graph-list-item').length, note: document.querySelector('#graphVisual .graph-visual-note')?.textContent || '', activeTab: document.querySelector('#graphSubjectTabs .graph-subject-tab.is-active')?.textContent || '' }
       })()`)
       if (built.nodes >= 2 || built.err) break
     }
-    if (!built || built.nodes < 2) throw new Error('知识图谱没有渲染概念：' + JSON.stringify(built))
+    if (!built || built.nodes < 2) throw new Error('知识图谱学科视图没有渲染概念：' + JSON.stringify(built))
     if (!built.inferred || !built.explicit) throw new Error('图谱视图没有区分明确关系与 AI 推断：' + JSON.stringify(built))
     await evaluate(`(() => { const i=document.querySelector('#graphSearchInput'); i.value='依赖数组'; document.querySelector('#graphSearchForm').requestSubmit(); })()`)
     let searched = null
@@ -249,7 +269,7 @@ try {
     }
     if (!jumped || !jumped.visible || !/React/.test(jumped.title)) throw new Error('图谱来源没有打开对应笔记：' + JSON.stringify(jumped))
     if (jumped.summaryTitle !== '知识总结') throw new Error('图谱跳转干扰了实时总结面板：' + jumped.summaryTitle)
-    graphCheck = { built, searched: { count: searched.count }, detail: { edgeCards: detail.edgeCards, sourceCards: detail.sourceCards, explicit: detail.explicit, inferred: detail.inferred }, afterIgnore: { edgeCards: afterIgnore.edgeCards }, jumped }
+    graphCheck = { directory: graphDirectory, built, searched: { count: searched.count }, detail: { edgeCards: detail.edgeCards, sourceCards: detail.sourceCards, explicit: detail.explicit, inferred: detail.inferred }, afterIgnore: { edgeCards: afterIgnore.edgeCards }, jumped }
   }
 
   // 复习计划：面板必须存在；只有显式开启隔离冒烟时才生成卡片并完整走一遍“问题→显示答案→评分”。

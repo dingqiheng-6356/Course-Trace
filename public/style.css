@@ -499,3 +499,28 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
   .study-ratings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .study-head-actions { justify-content: flex-start; }
 }
+
+.graph-subject-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin: 11px 0 0; }
+.graph-subject-tab { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #dbe5dc; border-radius: 999px; background: #fff; color: var(--ink); padding: 5px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.graph-subject-tab small { color: var(--muted); font-size: 10px; font-weight: 600; }
+.graph-subject-tab:hover { border-color: #9cc5ae; background: #f4fbf6; }
+.graph-subject-tab.is-active { border-color: #8fbfa5; background: var(--accent-soft); color: #165c3d; }
+.graph-subject-overview { margin-top: 12px; }
+.graph-subject-intro { margin: 0 0 10px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+.graph-subject-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.graph-subject-card { text-align: left; border: 1px solid #e3e9e0; border-radius: 12px; background: #fbfdfa; padding: 12px 13px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+.graph-subject-card:hover { border-color: #9cc5ae; background: #f4fbf6; box-shadow: 0 4px 14px rgba(30, 70, 45, .06); }
+.graph-subject-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.graph-subject-card-head strong { font-size: 14px; color: var(--ink); }
+.graph-subject-card-counts { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.graph-subject-card-top { color: #4f5e55; font-size: 11px; line-height: 1.65; }
+.graph-subject-card-go { color: var(--accent); font-size: 11px; font-weight: 650; }
+.graph-visual-note { margin: 0; padding: 8px 11px; border-bottom: 1px solid #e3e9e0; background: #fff; color: var(--muted); font-size: 10.5px; line-height: 1.65; }
+.graph-visual-hint { margin: 0; padding: 28px 22px; color: var(--muted); font-size: 12px; line-height: 1.8; text-align: center; }
+.graph-edge.is-dim { opacity: .16; }
+@media (max-width: 640px) {
+  .graph-subject-card-head { align-items: flex-start; flex-direction: column; }
+  .graph-subject-card-counts { white-space: normal; }
+}
+
+.graph-list-group { margin: 7px 0 1px; color: var(--muted); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; }

@@ -669,15 +669,82 @@ function scriptedAsk(mode) {
   }
 }
 
+test('图谱概览按学科汇总并支持按学科筛选，避免跨学科混成一张网图', async () => {
+  const env = newGraphEnv()
+  try {
+    reactFixture(env.store)
+    seedSubject(env.store, 'sub_math', '线性代数', ['矩阵', '行列式'])
+    seedNote(env.store, {
+      videoId: 'BV2:2201', bvid: 'BV2', cid: '2201', title: '线性代数基础', part: '第一讲', subjectId: 'sub_math',
+      evidence: [
+        { id: 'T1', kind: 'transcript', text: '矩阵是行列式运算的基础对象。', timeMs: 1000, toMs: 2000 },
+        { id: 'T2', kind: 'transcript', text: '行列式由矩阵元素计算得到。', timeMs: 30000, toMs: 32000 },
+      ],
+      note: verifiedNote([
+        { title: '矩阵', points: [{ text: '矩阵是行列式运算的基础对象。', evidenceIds: ['T1'] }], extensions: [] },
+        { title: '行列式', points: [{ text: '行列式由矩阵元素计算得到。', evidenceIds: ['T2'] }], extensions: [] },
+      ], { keywords: ['矩阵', '行列式'] }),
+    })
+    const model = fakeModel((prompt) => {
+      if (prompt.includes('线性代数基础')) {
+        return JSON.stringify({
+          concepts: [
+            { name: '矩阵', aliases: ['Matrix'], definition: '按行列排列的数表', sectionIndex: 0, evidenceIds: ['T1'] },
+            { name: '行列式', aliases: ['Determinant'], definition: '由矩阵元素计算得到的标量', sectionIndex: 1, evidenceIds: ['T2'] },
+          ],
+          relations: [
+            { from: '矩阵', to: '行列式', type: 'prerequisite', description: '先学矩阵再学行列式', basis: 'explicit', quote: '行列式由矩阵元素计算得到', sectionIndex: 1, evidenceIds: ['T2'], confidence: 'high' },
+          ],
+        })
+      }
+      return JSON.stringify({
+        concepts: [
+          { name: '依赖数组', aliases: ['dependency array'], definition: '决定 effect 何时重新执行的数组', sectionIndex: 0, evidenceIds: ['T1'] },
+          { name: 'React Hooks', aliases: ['Hooks'], definition: '在函数组件中复用状态逻辑的机制', sectionIndex: 1, evidenceIds: ['T2'] },
+        ],
+        relations: [
+          { from: 'React Hooks', to: '依赖数组', type: 'related', description: '常一起使用', basis: 'explicit', quote: '依赖数组决定 effect 何时重新执行', sectionIndex: 0, evidenceIds: ['T1'], confidence: 'high' },
+        ],
+      })
+    })
+    await new GraphBuilder({ store: env.store, graph: env.graph, analyzer: model }).build()
+
+    const all = env.graph.overview({ limit: 120 })
+    const front = all.subjects.find((s) => s.name === '前端开发')
+    const math = all.subjects.find((s) => s.name === '线性代数')
+    assert.ok(front && math, '概览应返回每个学科的汇总')
+    assert.ok(front.nodes >= 2 && math.nodes >= 2)
+    assert.ok(math.edges >= 1)
+    assert.ok(math.topConcepts.some((c) => c.name === '矩阵'))
+    assert.ok(all.nodes.some((n) => n.subjects.includes('前端开发')))
+    assert.ok(all.nodes.some((n) => n.subjects.includes('线性代数')))
+
+    const onlyMath = env.graph.overview({ subject: '线性代数', limit: 120 })
+    assert.equal(onlyMath.subject, '线性代数')
+    assert.ok(onlyMath.nodes.length >= 2)
+    assert.ok(onlyMath.nodes.every((n) => n.subjects.includes('线性代数')), '学科筛选后只返回该学科概念')
+    assert.ok(!onlyMath.nodes.some((n) => n.subjects.includes('前端开发')))
+    assert.ok(onlyMath.edges.length >= 1 && onlyMath.edges.every((e) => onlyMath.nodes.some((n) => n.id === e.from) && onlyMath.nodes.some((n) => n.id === e.to)))
+    assert.equal(onlyMath.totalNodes >= 2, true)
+
+    const crossSearch = env.graph.overview({ query: '依赖数组' })
+    assert.ok(crossSearch.nodes.some((n) => n.name === '依赖数组'))
+    const filteredSearch = env.graph.overview({ query: '依赖数组', subject: '线性代数' })
+    assert.equal(filteredSearch.nodes.length, 0, '跨学科搜索时不能把其它学科的概念混进来')
+  } finally { cleanup(env) }
+})
+
 test('页面包含独立知识图谱入口、搜索、关系详情与来源跳转逻辑', () => {
   const html = readFileSync(join(root, 'public', 'index.html'), 'utf8')
   const app = readFileSync(join(root, 'public', 'app.js'), 'utf8')
   const css = readFileSync(join(root, 'public', 'style.css'), 'utf8')
-  for (const id of ['graphBadge', 'graphBuild', 'graphSearchForm', 'graphSearchInput', 'graphVisual', 'graphList', 'graphDetail', 'graphMerges', 'graphEmpty']) {
+  for (const id of ['graphBadge', 'graphBuild', 'graphSearchForm', 'graphSearchInput', 'graphVisual', 'graphList', 'graphDetail', 'graphMerges', 'graphEmpty', 'graphSubjectTabs', 'graphSubjectOverview']) {
     assert.match(html, new RegExp(`id="${id}"`))
   }
   assert.match(html, /class="panel graph-panel"/)
   assert.match(app, /renderGraphSvg/)
+  assert.match(app, /renderGraphSubjectOverview/)
+  assert.match(app, /graphSubjectTab/)
   assert.match(app, /selectGraphConcept/)
   assert.match(app, /ignoreGraphItem/)
   assert.match(app, /openAskSource\(\{ videoId: source\.videoId/)
@@ -686,4 +753,5 @@ test('页面包含独立知识图谱入口、搜索、关系详情与来源跳�
   assert.match(css, /\.graph-panel/)
   assert.match(css, /\.graph-edge\.is-inferred/)
   assert.match(css, /\.graph-origin\.is-inferred/)
+  assert.match(css, /\.graph-subject-card/)
 })

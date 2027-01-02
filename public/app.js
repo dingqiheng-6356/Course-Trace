@@ -53,6 +53,8 @@ let graphData = null
 let graphSelectedId = null
 let graphDetail = null
 let graphQuery = ''
+let graphSubject = ''
+let graphSubjects = []
 let graphPollTimer = null
 let graphBuildWasRunning = false
 let graphBuildPending = false
@@ -1747,11 +1749,90 @@ async function refreshGraphStatus({ fromPoll = false } = {}) {
   }
 }
 
-function renderGraphList(nodes) {
+function graphSubjectsOf(node) {
+  const list = (node?.subjects || []).map((item) => String(item || '').trim()).filter(Boolean)
+  return list.length ? [...new Set(list)] : ['未分类']
+}
+
+function renderGraphSubjectTabs(subjects) {
+  const box = $('#graphSubjectTabs')
+  if (!box) return
+  box.replaceChildren()
+  if (!subjects || !subjects.length) {
+    box.hidden = true
+    return
+  }
+  box.hidden = false
+  const totalNodes = subjects.reduce((sum, item) => sum + (Number(item.nodes) || 0), 0)
+  const tabs = [{ name: '全部学科', value: '', count: totalNodes }, ...subjects.map((item) => ({ name: item.name, value: item.name, count: Number(item.nodes) || 0 }))]
+  for (const tab of tabs) {
+    const button = el('button', 'graph-subject-tab' + (graphSubject === tab.value ? ' is-active' : ''))
+    button.type = 'button'
+    button.dataset.subject = tab.value
+    button.setAttribute('aria-pressed', graphSubject === tab.value ? 'true' : 'false')
+    button.append(el('span', '', tab.name))
+    button.append(el('small', '', String(tab.count)))
+    button.addEventListener('click', () => {
+      graphSubject = tab.value
+      loadGraphOverview(graphQuery, graphSubject)
+    })
+    box.append(button)
+  }
+}
+
+function renderGraphSubjectOverview(data) {
+  const box = $('#graphSubjectOverview')
+  if (!box) return
+  box.replaceChildren()
+  const subjects = Array.isArray(data?.subjects) ? data.subjects : []
+  if (!subjects.length) { box.hidden = true; return }
+  box.hidden = false
+  box.append(el('p', 'graph-subject-intro', '图谱按学科大类分组展示：先选一个学科，再查看该学科内的概念关系图与证据；这样不会把不同学科的概念混在一张大图里。'))
+  const grid = el('div', 'graph-subject-grid')
+  for (const subject of subjects) {
+    const card = el('button', 'graph-subject-card')
+    card.type = 'button'
+    card.dataset.subject = subject.name
+    const head = el('div', 'graph-subject-card-head')
+    head.append(el('strong', '', subject.name))
+    head.append(el('span', 'graph-subject-card-counts', `${subject.nodes || 0} 个概念 · ${subject.edges || 0} 条关系`))
+    card.append(head)
+    const top = (subject.topConcepts || []).map((item) => item.name).filter(Boolean)
+    if (top.length) card.append(el('div', 'graph-subject-card-top', `代表概念：${top.join('、')}`))
+    if (Number(subject.unverified) > 0) card.append(el('div', 'graph-subject-card-top', `其中 ${subject.unverified} 个概念尚未核验或待核对，请以原笔记为准。`))
+    card.append(el('span', 'graph-subject-card-go', '查看该学科的关系图 →'))
+    card.addEventListener('click', () => {
+      graphSubject = subject.name
+      graphQuery = ''
+      const input = $('#graphSearchInput')
+      if (input) input.value = ''
+      loadGraphOverview('', graphSubject)
+    })
+    grid.append(card)
+  }
+  box.append(grid)
+}
+
+function renderGraphList(nodes, { grouped = false } = {}) {
   const list = $('#graphList')
   if (!list) return
   list.replaceChildren()
-  for (const node of nodes) {
+  const ordered = grouped
+    ? [...nodes].sort((a, b) => {
+        const sa = graphSubjectsOf(a)[0]
+        const sb = graphSubjectsOf(b)[0]
+        return sa.localeCompare(sb, 'zh-Hans-CN') || (Number(b.edgeCount) + Number(b.occurrenceCount)) - (Number(a.edgeCount) + Number(a.occurrenceCount)) || a.name.localeCompare(b.name, 'zh-Hans-CN')
+      })
+    : nodes
+  let lastGroup = ''
+  for (const node of ordered) {
+    if (grouped) {
+      const group = graphSubjectsOf(node)[0]
+      if (group !== lastGroup) {
+        lastGroup = group
+        list.append(el('p', 'graph-list-group', `${group}（${ordered.filter((n) => graphSubjectsOf(n)[0] === group).length}）`))
+      }
+    }
     const button = el('button', 'graph-list-item' + (graphSelectedId === node.id ? ' is-selected' : ''))
     button.type = 'button'
     button.dataset.id = node.id
@@ -1768,38 +1849,61 @@ function renderGraphList(nodes) {
   }
 }
 
-function renderGraphSvg(nodes, edges) {
+function renderGraphSvg(nodes, edges, meta = {}) {
   const box = $('#graphVisual')
   if (!box) return
   box.replaceChildren()
-  const width = 960, height = 420, cx = 480, cy = 205
-  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `概念关系图，共 ${nodes.length} 个概念` })
+  if (!nodes.length) {
+    box.append(el('p', 'graph-visual-hint', '当前筛选下没有可展示的概念。'))
+    return
+  }
+  const MAX_VISUAL = 24
+  const shown = nodes.slice(0, MAX_VISUAL)
+  const shownIds = new Set(shown.map((node) => node.id))
+  const visualEdges = edges.filter((edge) => shownIds.has(edge.from) && shownIds.has(edge.to)).slice(0, 80)
+  const width = 960
+  const count = shown.length
+  const cols = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : 6
+  const rows = Math.ceil(count / cols)
+  const rowGap = 104
+  const height = Math.max(280, 124 + Math.max(0, rows - 1) * rowGap + 34)
+  const padX = 100
+  const top = 66
+  const colGap = Math.min(182, (width - padX * 2) / Math.max(1, cols - 1))
+  const positions = new Map()
+  shown.forEach((node, index) => {
+    const row = Math.floor(index / cols)
+    const col = index % cols
+    const rowCount = row === rows - 1 && count % cols !== 0 ? count % cols : cols
+    const x = width / 2 + (col - (rowCount - 1) / 2) * colGap
+    const y = top + row * rowGap
+    positions.set(node.id, { x, y })
+  })
+  const summaryBits = []
+  if (meta.subject) summaryBits.push(`学科：${meta.subject}`)
+  else if (!meta.query) summaryBits.push('全部学科')
+  if (meta.query) summaryBits.push(`搜索：${meta.query}`)
+  summaryBits.push(`${nodes.length} 个概念 · ${edges.length} 条关系`)
+  if (Number(meta.totalNodes) > nodes.length) summaryBits.push(`共 ${meta.totalNodes} 个概念，当前展示最相关的 ${nodes.length} 个`)
+  box.append(el('p', 'graph-visual-note', summaryBits.join(' · ')))
+  if (nodes.length > MAX_VISUAL) {
+    box.append(el('p', 'graph-visual-note', `图中仅展示关联最多的 ${MAX_VISUAL} 个概念，避免连线堆成一张网；其余概念可在下方列表和搜索中查看。`))
+  }
+  const svg = svgEl('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `概念关系图，共 ${shown.length} 个概念` })
   const defs = svgEl('defs')
   const marker = svgEl('marker', { id: 'graph-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' })
   marker.append(svgEl('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: '#8fa697' }))
   defs.append(marker)
   svg.append(defs)
-  const n = nodes.length
-  const positions = new Map()
-  nodes.forEach((node, index) => {
-    let x = cx, y = cy
-    if (n > 1) {
-      const angle = (Math.PI * 2 * index) / n - Math.PI / 2
-      const rx = Math.min(395, 175 + n * 13)
-      const ry = Math.min(165, 95 + n * 5)
-      x = cx + Math.cos(angle) * rx
-      y = cy + Math.sin(angle) * ry
-    }
-    positions.set(node.id, { x, y })
-  })
   const edgeLayer = svgEl('g')
-  for (const edge of edges) {
+  for (const edge of visualEdges) {
     const a = positions.get(edge.from)
     const b = positions.get(edge.to)
     if (!a || !b) continue
     const line = svgEl('line', {
       x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1),
       class: `graph-edge is-${edge.origin === 'explicit' ? 'explicit' : 'inferred'}`,
+      'data-from': edge.from, 'data-to': edge.to,
     })
     if (edge.directed) line.setAttribute('marker-end', 'url(#graph-arrow)')
     const tip = svgEl('title')
@@ -1808,12 +1912,12 @@ function renderGraphSvg(nodes, edges) {
     edgeLayer.append(line)
   }
   const nodeLayer = svgEl('g')
-  for (const node of nodes) {
+  for (const node of shown) {
     const pos = positions.get(node.id)
     const group = svgEl('g', { class: `graph-node is-${node.verificationStatus || 'unverified'}${graphSelectedId === node.id ? ' is-selected' : ''}`, 'data-id': node.id, tabindex: '0', role: 'button' })
-    group.append(svgEl('circle', { cx: pos.x.toFixed(1), cy: pos.y.toFixed(1), r: n > 24 ? '17' : '22' }))
-    const label = node.name.length > 9 ? node.name.slice(0, 8) + '…' : node.name
-    const text = svgEl('text', { x: pos.x.toFixed(1), y: (pos.y + (n > 24 ? 30 : 36)).toFixed(1) })
+    group.append(svgEl('circle', { cx: pos.x.toFixed(1), cy: pos.y.toFixed(1), r: '20' }))
+    const label = node.name.length > 10 ? node.name.slice(0, 9) + '…' : node.name
+    const text = svgEl('text', { x: pos.x.toFixed(1), y: (pos.y + 32).toFixed(1) })
     text.textContent = label
     group.append(text)
     const tip = svgEl('title')
@@ -1830,6 +1934,10 @@ function renderGraphSvg(nodes, edges) {
 function highlightGraphSelection() {
   for (const node of document.querySelectorAll('#graphVisual .graph-node')) node.classList.toggle('is-selected', node.getAttribute('data-id') === graphSelectedId)
   for (const node of document.querySelectorAll('#graphList .graph-list-item')) node.classList.toggle('is-selected', node.dataset.id === graphSelectedId)
+  for (const edge of document.querySelectorAll('#graphVisual .graph-edge')) {
+    const active = Boolean(graphSelectedId) && (edge.dataset.from === graphSelectedId || edge.dataset.to === graphSelectedId)
+    edge.classList.toggle('is-dim', Boolean(graphSelectedId) && !active)
+  }
 }
 
 function renderGraphDetail(concept) {
@@ -1959,11 +2067,28 @@ function renderGraphOverview(data) {
     graphStatusData = { ok: data.status.available !== false, graph: data.status }
     renderGraphStatus(graphStatusData)
   }
+  if (typeof data?.query === 'string') graphQuery = data.query
+  if (typeof data?.subject === 'string') graphSubject = data.subject
+  if (Array.isArray(data?.subjects)) graphSubjects = data.subjects
+  if (graphSubject && Array.isArray(data?.subjects) && data.subjects.length && !data.query
+    && !data.subjects.some((item) => item.name === graphSubject)) {
+    graphSubject = ''
+  }
   const nodes = data?.nodes || []
   const edges = data?.edges || []
+  renderGraphSubjectTabs(graphSubjects)
   renderGraphMerges(data?.mergeCandidates || [])
   const content = $('#graphContent')
+  const overview = $('#graphSubjectOverview')
   const empty = $('#graphEmpty')
+  const showDirectory = !data?.query && !graphSubject && graphSubjects.length > 0
+  if (showDirectory) {
+    if (content) content.hidden = true
+    if (empty) empty.hidden = true
+    renderGraphSubjectOverview(data)
+    return
+  }
+  if (overview) overview.hidden = true
   if (!nodes.length) {
     if (content) content.hidden = true
     if (empty) {
@@ -1974,7 +2099,10 @@ function renderGraphOverview(data) {
       const q = data?.query || graphQuery
       if (q) {
         title.textContent = '没有找到匹配的概念'
-        text.textContent = `没有匹配“${q}”的概念名或别名。可以换一个关键词，或点击“显示全部”查看所有概念。`
+        text.textContent = `没有匹配“${q}”的概念名或别名${graphSubject ? `（当前学科：${graphSubject}）` : ''}。可以换一个关键词、切换学科，或点击“显示全部”回到学科分类。`
+      } else if (graphSubject) {
+        title.textContent = '该学科暂无可显示概念'
+        text.textContent = `学科“${graphSubject}”里没有可展示的概念，可能笔记刚被删除或图谱需要更新。`
       } else if (total > 0) {
         title.textContent = '暂无可显示的概念'
         text.textContent = '图谱中已有概念，但当前概览没有可展示的节点。'
@@ -1990,38 +2118,48 @@ function renderGraphOverview(data) {
   }
   if (content) content.hidden = false
   if (empty) empty.hidden = true
-  renderGraphSvg(nodes, edges)
-  renderGraphList(nodes)
+  const resultSubjects = new Set(nodes.flatMap((node) => graphSubjectsOf(node)))
+  const mixedSearch = Boolean(data?.query && !graphSubject && resultSubjects.size > 1)
+  if (mixedSearch) {
+    const visual = $('#graphVisual')
+    if (visual) {
+      visual.replaceChildren()
+      visual.append(el('p', 'graph-visual-hint', `找到 ${nodes.length} 个匹配概念，来自多个学科；已按学科分组显示在下方列表，点击学科标签可查看该学科的关系图。`))
+    }
+    renderGraphList(nodes, { grouped: true })
+  } else {
+    renderGraphSvg(nodes, edges, { subject: graphSubject, query: data?.query || '', totalNodes: Number(data?.totalNodes) || nodes.length })
+    renderGraphList(nodes)
+  }
   if (graphSelectedId && !nodes.some((n) => n.id === graphSelectedId)) {
     graphSelectedId = null
     graphDetail = null
     renderGraphDetail(null)
-  } else if (graphSelectedId) {
+  } else {
     highlightGraphSelection()
   }
 }
 
-async function loadGraphOverview(query = '') {
-  const q = String(query || '').trim()
+async function loadGraphOverview(query = graphQuery, subject = graphSubject) {
+  const q = String(query ?? '').trim()
+  const subj = String(subject ?? '').trim()
   graphQuery = q
+  graphSubject = subj
   try {
-    const data = await api(`/api/graph/overview?q=${encodeURIComponent(q)}`, { timeoutMs: 10000 })
+    const params = new URLSearchParams({ q, limit: '120' })
+    if (subj) params.set('subject', subj)
+    const data = await api(`/api/graph/overview?${params.toString()}`, { timeoutMs: 10000 })
     if (!data?.ok) {
       showGraphError(data?.error || '图谱读取失败')
-      renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, mergeCandidates: [], stats: data?.stats || {} })
+      renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, subject: subj, subjects: graphSubjects, mergeCandidates: [], stats: data?.stats || {} })
       return
     }
     showGraphError('')
     renderGraphOverview(data)
   } catch (error) {
     showGraphError(`图谱读取失败：${error.message}`)
-    if (!graphData) renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, mergeCandidates: [], stats: {} })
+    if (!graphData) renderGraphOverview({ ok: false, nodes: [], edges: [], query: q, subject: subj, subjects: graphSubjects, mergeCandidates: [], stats: {} })
   }
-}
-
-async function loadGraphInitial() {
-  await refreshGraphStatus()
-  await loadGraphOverview('')
 }
 
 async function buildGraphNow() {
@@ -2555,7 +2693,7 @@ function bind() {
   const graphBuild = $('#graphBuild')
   if (graphBuild) graphBuild.addEventListener('click', buildGraphNow)
   const graphReset = $('#graphReset')
-  if (graphReset) graphReset.addEventListener('click', () => { const input = $('#graphSearchInput'); if (input) input.value = ''; loadGraphOverview('') })
+  if (graphReset) graphReset.addEventListener('click', () => { const input = $('#graphSearchInput'); if (input) input.value = ''; graphSubject = ''; graphQuery = ''; loadGraphOverview('', '') })
   const studyStart = $('#studyStart')
   if (studyStart) studyStart.addEventListener('click', startStudySession)
   const studyStop = $('#studyStop')
