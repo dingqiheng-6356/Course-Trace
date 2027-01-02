@@ -246,6 +246,85 @@
       <div id="graphMerges" class="graph-merges" hidden></div>
     </section>
 
+    <section class="panel study-panel" aria-labelledby="studyTitle">
+      <header class="panel-head library-head">
+        <div>
+          <p class="eyebrow">间隔重复</p>
+          <h2 id="studyTitle">复习计划（FSRS）</h2>
+        </div>
+        <div class="study-head-actions">
+          <span id="studyBadge" class="badge neutral">加载中</span>
+          <button id="studyGenerate" class="button secondary small" type="button">从笔记生成卡片</button>
+          <button id="studyGenerateAi" class="button secondary small" type="button">AI 补充题目</button>
+        </div>
+      </header>
+      <p class="study-help">把已整理的笔记变成可复习的知识卡片，用 FSRS 根据你的回忆反馈安排下一次复习。卡片、评分与排程只保存在本机 data\study.sqlite，不会修改原笔记；只有点击“AI 补充题目”时才会调用已配置的文字模型。</p>
+      <div class="study-dashboard">
+        <div class="study-stat"><span>今日到期（含逾期）</span><strong id="studyDueCount">0</strong><small id="studyOverdueText">无逾期</small></div>
+        <div class="study-stat"><span>可复习新卡</span><strong id="studyNewCount">0</strong><small id="studyNewText">今日新卡</small></div>
+        <div class="study-stat"><span>今日已复习</span><strong id="studyDoneToday">0</strong><small id="studyTotalText">累计 0 次</small></div>
+        <div class="study-stat"><span>连续复习</span><strong id="studyStreak">0</strong><small>天</small></div>
+      </div>
+      <div class="study-controls">
+        <button id="studyStart" class="button primary" type="button">开始复习</button>
+        <button id="studyStop" class="button secondary small" type="button" hidden>结束本次会话</button>
+        <button id="studyRefresh" class="button secondary small" type="button">刷新</button>
+        <button id="studyManage" class="button secondary small" type="button">查看暂停 / 失效卡片</button>
+        <span id="studyLimits" class="study-limits"></span>
+      </div>
+      <form id="studySettingsForm" class="study-settings-form" novalidate>
+        <label for="studyNewPerDay">每日新卡上限 <input id="studyNewPerDay" type="number" min="0" max="500" step="1" value="20"></label>
+        <label for="studyReviewsPerDay">每日复习上限 <input id="studyReviewsPerDay" type="number" min="0" max="500" step="1" value="100"></label>
+        <button id="studySaveSettings" class="button secondary small" type="submit">保存上限</button>
+        <span id="studySettingsMessage" class="inline-message" role="status"></span>
+      </form>
+      <p id="studyProgress" class="study-progress" role="status"></p>
+      <p id="studyError" class="field-error" role="alert" hidden></p>
+      <div id="studyEmpty" class="graph-empty" hidden>
+        <strong>还没有复习卡片</strong>
+        <p>点击右上角“从笔记生成卡片”，优先使用笔记已有的复习题和已核验知识点制卡（不调用模型）；也可以按需点击“AI 补充题目”让已配置模型生成更贴近理解与应用的题目。</p>
+      </div>
+      <div id="studySession" class="study-session" hidden>
+        <div class="study-session-head">
+          <span id="studySessionProgress" class="study-session-progress"></span>
+          <span id="studySessionKind" class="badge neutral">新卡</span>
+        </div>
+        <div class="study-question-box">
+          <span class="mini-label">问题</span>
+          <h3 id="studyQuestion"></h3>
+          <div id="studyCardMeta" class="study-card-meta"></div>
+          <div class="study-inline-actions">
+            <button id="studyReveal" class="button primary" type="button">显示答案</button>
+            <button id="studyPauseCurrent" class="button secondary small" type="button">暂停此卡</button>
+            <button id="studyDeleteCurrent" class="button danger small" type="button">不再复习</button>
+          </div>
+        </div>
+        <div id="studyAnswerBox" class="study-answer-box" hidden>
+          <span class="mini-label">答案</span>
+          <p id="studyAnswer" class="study-answer"></p>
+          <div id="studyAnswerMeta" class="study-answer-meta"></div>
+          <div class="study-inline-actions">
+            <button id="studyOpenNote" class="button secondary small" type="button">打开原笔记</button>
+          </div>
+          <div class="study-ratings" role="group" aria-label="回忆反馈">
+            <button class="study-rate is-again" data-rating="1" type="button">重来<small>Again</small></button>
+            <button class="study-rate is-hard" data-rating="2" type="button">困难<small>Hard</small></button>
+            <button class="study-rate is-good" data-rating="3" type="button">良好<small>Good</small></button>
+            <button class="study-rate is-easy" data-rating="4" type="button">简单<small>Easy</small></button>
+          </div>
+          <p class="study-rating-hint">只有选择四档评分才会记录复习并安排下一次到期时间；只点“显示答案”不会推进或算作通过。</p>
+        </div>
+      </div>
+      <div id="studySummary" class="study-summary" hidden></div>
+      <div id="studyCards" class="study-cards-panel" hidden>
+        <div class="study-cards-head">
+          <strong>暂停 / 来源失效的卡片</strong>
+          <button id="studyCardsRefresh" class="graph-mini-button" type="button">刷新</button>
+        </div>
+        <div id="studyCardsList" class="study-cards-list"></div>
+      </div>
+    </section>
+
     <p id="footerHint" class="page-foot">本地处理 · 关闭此标签页后，课程观察仍会继续运行。可在设置里退出后台服务。</p>
   </main>
 

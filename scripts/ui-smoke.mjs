@@ -250,6 +250,66 @@ try {
     graphCheck = { built, searched: { count: searched.count }, detail: { edgeCards: detail.edgeCards, sourceCards: detail.sourceCards, explicit: detail.explicit, inferred: detail.inferred }, afterIgnore: { edgeCards: afterIgnore.edgeCards }, jumped }
   }
 
+  // 复习计划：面板必须存在；只有显式开启隔离冒烟时才生成卡片并完整走一遍“问题→显示答案→评分”。
+  const studyPanel = await evaluate(`({ generate: Boolean(document.querySelector('#studyGenerate')), start: Boolean(document.querySelector('#studyStart')), session: Boolean(document.querySelector('#studySession')), reveal: Boolean(document.querySelector('#studyReveal')), answer: Boolean(document.querySelector('#studyAnswerBox')), ratings: document.querySelectorAll('.study-rate').length })`)
+  if (!studyPanel.generate || !studyPanel.start || !studyPanel.reveal || !studyPanel.answer) throw new Error('复习计划面板缺少必要控件')
+  if (studyPanel.ratings !== 4) throw new Error('复习面板必须有四档评分按钮')
+  let studyCheck = null
+  if (process.env.COURSETRACE_SMOKE_STUDY === '1') {
+    await evaluate(`document.querySelector('#studyGenerate').click()`)
+    let status = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      status = await (await fetch(base + '/api/study/status')).json()
+      if (status.study?.totalCards >= 1) break
+    }
+    if (!status?.study || status.study.totalCards < 1) throw new Error('从笔记生成复习卡片失败：' + JSON.stringify(status))
+    for (let i = 0; i < 30; i++) {
+      await sleep(150)
+      const ready = await evaluate(`({ emptyHidden: document.querySelector('#studyEmpty').hidden, newCount: document.querySelector('#studyNewCount').textContent, badge: document.querySelector('#studyBadge').textContent })`)
+      if (ready.emptyHidden && (Number(ready.newCount) > 0 || /待复习/.test(ready.badge))) break
+    }
+    await evaluate(`document.querySelector('#studyStart').click()`)
+    let shown = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(150)
+      shown = await evaluate(`({ sessionVisible: !document.querySelector('#studySession').hidden, question: document.querySelector('#studyQuestion').textContent, answerHidden: document.querySelector('#studyAnswerBox').hidden, revealVisible: !document.querySelector('#studyReveal').hidden })`)
+      if (shown.sessionVisible && shown.question && shown.answerHidden) break
+    }
+    if (!shown.sessionVisible || !shown.question || !shown.answerHidden) throw new Error('复习会话没有先只显示问题：' + JSON.stringify(shown))
+    const beforeReveal = await (await fetch(base + '/api/study/status')).json()
+    await evaluate(`document.querySelector('#studyReveal').click()`)
+    let revealed = null
+    for (let i = 0; i < 30; i++) {
+      await sleep(150)
+      revealed = await evaluate(`({ answerHidden: document.querySelector('#studyAnswerBox').hidden, answer: document.querySelector('#studyAnswer').textContent, meta: document.querySelector('#studyAnswerMeta').innerText || '', ratingsDisabled: [...document.querySelectorAll('.study-rate')].some((b) => b.disabled) })`)
+      if (!revealed.answerHidden && revealed.answer) break
+    }
+    if (revealed.answerHidden || !revealed.answer) throw new Error('点击显示答案后没有显示答案：' + JSON.stringify(revealed))
+    if (revealed.ratingsDisabled) throw new Error('显示答案后评分按钮不可用')
+    const afterReveal = await (await fetch(base + '/api/study/status')).json()
+    if (afterReveal.study.totalReviews !== beforeReveal.study.totalReviews) throw new Error('只显示答案不应记录复习')
+    await evaluate(`document.querySelector('#studyOpenNote').click()`)
+    let noteJump = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(150)
+      noteJump = await evaluate(`({ visible: !document.querySelector('#notePreview').hidden, title: document.querySelector('#noteTitle')?.textContent || '' })`)
+      if (noteJump.visible && /React/.test(noteJump.title)) break
+    }
+    if (!noteJump.visible || !/React/.test(noteJump.title)) throw new Error('复习卡片打开原笔记失败：' + JSON.stringify(noteJump))
+    await evaluate(`document.querySelector('.study-rate[data-rating="3"]').click()`)
+    let reviewed = null
+    for (let i = 0; i < 40; i++) {
+      await sleep(200)
+      reviewed = await (await fetch(base + '/api/study/status')).json()
+      if (reviewed.study?.totalReviews > beforeReveal.study.totalReviews) break
+    }
+    if (!reviewed?.study || reviewed.study.totalReviews <= beforeReveal.study.totalReviews) throw new Error('提交评分后没有保存复习记录：' + JSON.stringify(reviewed))
+    const summary = await evaluate(`({ hidden: document.querySelector('#studySummary').hidden, text: document.querySelector('#studySummary').innerText || '', done: document.querySelector('#studyDoneToday').textContent })`)
+    if (summary.text && summary.hidden) throw new Error('复习完成后摘要未显示')
+    studyCheck = { totalCards: status.study.totalCards, shown, revealed: { hasAnswer: true, meta: revealed.meta.slice(0, 120) }, noteJump, reviewed: { totalReviews: reviewed.study.totalReviews, todayReviewed: reviewed.study.todayReviewed }, summary: summary.text.slice(0, 160) }
+  }
+
   const shot = await send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(join(shotDir, 'ui-live.png'), Buffer.from(shot.data, 'base64'))
   await evaluate(`document.querySelector('.library-panel').scrollIntoView({ block: 'start' })`)
@@ -282,7 +342,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, graphPanel, graphCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, askPanel, askCheck, graphPanel, graphCheck, studyPanel, studyCheck, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }

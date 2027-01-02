@@ -57,6 +57,19 @@ let graphPollTimer = null
 let graphBuildWasRunning = false
 let graphBuildPending = false
 const SVG_NS = 'http://www.w3.org/2000/svg'
+let studyInitialized = false
+let studyStatus = null
+let studyQueue = []
+let studyIndex = 0
+let studyCurrent = null
+let studyCurrentDetail = null
+let studyAnswerShown = false
+let studySessionActive = false
+let studySessionStats = { reviewed: 0, ratings: { 1: 0, 2: 0, 3: 0, 4: 0 } }
+let studyReviewBusy = false
+let studyGenerateWasRunning = false
+let studyPollTimer = null
+let studyManageOpen = false
 // 页面不把 SSE 当作唯一真相来源：一条连接可能被休眠、后台节流或半开 TCP 悄悄卡住。
 // 正常情况下 SSE 仍是即时的；超过这个时间没有任何状态/心跳，就用普通 HTTP 补拉。
 const STATE_STALE_MS = 10000
@@ -219,6 +232,10 @@ function acceptState(next) {
   if (!graphInitialized) {
     graphInitialized = true
     loadGraphInitial()
+  }
+  if (!studyInitialized) {
+    studyInitialized = true
+    loadStudyInitial()
   }
   return true
 }
@@ -2060,6 +2077,446 @@ function graphSearchSubmit(event) {
   loadGraphOverview(q)
 }
 
+function showStudyError(message) {
+  const box = $('#studyError')
+  if (!box) return
+  box.textContent = message || ''
+  box.hidden = !message
+}
+
+function setStudyRatingDisabled(disabled) {
+  for (const button of document.querySelectorAll('.study-rate')) button.disabled = Boolean(disabled)
+}
+
+function renderStudyStatus(study) {
+  if (!study) return
+  const g = study.generate || {}
+  const total = Number(study.totalCards) || 0
+  const badge = $('#studyBadge')
+  if (badge) {
+    if (g.running) {
+      badge.textContent = g.total ? `生成题目 ${g.done || 0}/${g.total}` : '生成题目中'
+      badge.className = 'badge is-busy'
+    } else if (total === 0) {
+      badge.textContent = '暂无卡片'
+      badge.className = 'badge neutral'
+    } else if (Number(study.queueCount) > 0) {
+      badge.textContent = `待复习 ${study.queueCount}`
+      badge.className = 'badge is-warn'
+    } else {
+      badge.textContent = '今日已清空'
+      badge.className = 'badge'
+    }
+  }
+  const setText = (selector, text) => { const node = $(selector); if (node) node.textContent = String(text) }
+  setText('#studyDueCount', study.dueCount || 0)
+  setText('#studyOverdueText', Number(study.overdueCount) > 0 ? `其中逾期 ${study.overdueCount} 张` : '无逾期')
+  setText('#studyNewCount', study.newAvailable || 0)
+  setText('#studyNewText', `今日剩余名额 ${study.newRemainingToday ?? 0} / ${study.newPerDay ?? 0}`)
+  setText('#studyDoneToday', study.todayReviewed || 0)
+  setText('#studyTotalText', `累计 ${study.totalReviews || 0} 次`)
+  setText('#studyStreak', study.streakDays || 0)
+  setText('#studyLimits', `FSRS ${study.fsrsVersion || 'FSRS-5'} · 新卡 ${study.newDoneToday || 0}/${study.newPerDay ?? 0} · 复习 ${study.reviewDoneToday || 0}/${study.reviewsPerDay ?? 0} · 暂停 ${study.pausedCards || 0} · 失效 ${study.expiredCards || 0}`)
+  const newInput = $('#studyNewPerDay')
+  if (newInput && document.activeElement !== newInput) newInput.value = String(study.newPerDay ?? 20)
+  const reviewInput = $('#studyReviewsPerDay')
+  if (reviewInput && document.activeElement !== reviewInput) reviewInput.value = String(study.reviewsPerDay ?? 100)
+  const progress = $('#studyProgress')
+  if (progress) {
+    if (g.running) progress.textContent = `${g.message || '正在生成题目…'}${g.total ? `（${g.done || 0}/${g.total}）` : ''}`
+    else if (g.error) progress.textContent = 'AI 题目生成失败，已有卡片与复习进度保持不变。'
+    else if (g.stage === 'done' && g.message) progress.textContent = g.message
+    else progress.textContent = `FSRS ${study.fsrsVersion || 'FSRS-5'} · 复习数据仅保存在本机 data\\study.sqlite。`
+  }
+  const errorBox = $('#studyError')
+  if (errorBox) {
+    if (g.error) showStudyError(`AI 题目生成失败：${g.error}`)
+    else if (/^AI 题目生成失败/.test(errorBox.textContent || '')) showStudyError('')
+  }
+  const generateBtn = $('#studyGenerate')
+  if (generateBtn) generateBtn.disabled = Boolean(g.running)
+  const generateAiBtn = $('#studyGenerateAi')
+  if (generateAiBtn) generateAiBtn.disabled = Boolean(g.running)
+  const startBtn = $('#studyStart')
+  if (startBtn) startBtn.disabled = Boolean(g.running) || studySessionActive || Number(study.queueCount || 0) === 0
+  const stopBtn = $('#studyStop')
+  if (stopBtn) stopBtn.hidden = !studySessionActive
+  const empty = $('#studyEmpty')
+  if (empty) empty.hidden = !(total === 0 && !studySessionActive)
+}
+
+async function loadStudyStatus({ fromPoll = false } = {}) {
+  try {
+    const res = await api('/api/study/status', { timeoutMs: 8000 })
+    if (!res?.ok) throw new Error(res?.error || '读取复习状态失败')
+    const next = res.study || {}
+    const wasGenerating = studyGenerateWasRunning
+    studyStatus = next
+    studyGenerateWasRunning = Boolean(next.generate?.running)
+    renderStudyStatus(next)
+    clearTimeout(studyPollTimer)
+    studyPollTimer = null
+    if (studyGenerateWasRunning) {
+      studyPollTimer = setTimeout(() => { studyPollTimer = null; loadStudyStatus({ fromPoll: true }) }, 600)
+    } else if (wasGenerating) {
+      if (next.generate?.error) {
+        showStudyError(`AI 题目生成失败：${next.generate.error}`)
+        toast('AI 题目生成失败，已有卡片未改变', true)
+      } else if (next.generate?.message) {
+        toast(next.generate.message)
+      }
+      if (studyManageOpen) loadStudyCards()
+    }
+    return next
+  } catch (error) {
+    clearTimeout(studyPollTimer)
+    studyPollTimer = null
+    if (!fromPoll) showStudyError(`读取复习状态失败：${error.message}`)
+    return null
+  }
+}
+
+async function loadStudyInitial() {
+  const progress = $('#studyProgress')
+  if (progress) progress.textContent = '正在读取复习状态…'
+  await loadStudyStatus()
+}
+
+function studyCardMetaNode(card) {
+  const meta = el('div', 'study-card-meta')
+  meta.append(graphVerifySpan(card.verificationLabel, card.verificationStatus))
+  const bits = [card.sourceTypeLabel || '知识卡片', card.subject || '未分类', card.lessonTitle || '']
+  if (card.sectionTitle) bits.push(card.sectionTitle)
+  if (card.timeLabel) bits.push(`视频 ${card.timeLabel}`)
+  if ((card.evidenceIds || []).length) bits.push(`证据 ${card.evidenceIds.join('、')}`)
+  if (card.warning) bits.push(card.warning)
+  meta.append(el('span', '', bits.filter(Boolean).join(' · ')))
+  return meta
+}
+
+function renderStudyCard() {
+  if (!studySessionActive) return
+  if (studyIndex >= studyQueue.length) { finishStudySession(); return }
+  const card = studyQueue[studyIndex]
+  studyCurrent = card
+  studyCurrentDetail = null
+  studyAnswerShown = false
+  const session = $('#studySession')
+  if (session) session.hidden = false
+  const summary = $('#studySummary')
+  if (summary) summary.hidden = true
+  $('#studySessionProgress').textContent = `第 ${studyIndex + 1} / ${studyQueue.length} 张`
+  const kindNode = $('#studySessionKind')
+  if (kindNode) {
+    kindNode.textContent = card.queueKind === 'new' ? '新卡' : card.queueKind === 'overdue' ? '逾期复习' : '到期复习'
+    kindNode.className = card.queueKind === 'overdue' ? 'badge is-warn' : card.queueKind === 'due' ? 'badge' : 'badge neutral'
+  }
+  $('#studyQuestion').textContent = card.question || ''
+  const meta = $('#studyCardMeta')
+  meta.replaceChildren()
+  meta.append(studyCardMetaNode(card))
+  const reveal = $('#studyReveal')
+  if (reveal) { reveal.hidden = false; reveal.disabled = false; reveal.textContent = '显示答案' }
+  const answerBox = $('#studyAnswerBox')
+  if (answerBox) answerBox.hidden = true
+  $('#studyAnswer').textContent = ''
+  $('#studyAnswerMeta').replaceChildren()
+  setStudyRatingDisabled(true)
+  const pauseBtn = $('#studyPauseCurrent')
+  if (pauseBtn) pauseBtn.disabled = false
+  const deleteBtn = $('#studyDeleteCurrent')
+  if (deleteBtn) deleteBtn.disabled = false
+  showStudyError('')
+}
+
+async function revealStudyAnswer() {
+  if (!studyCurrent || studyAnswerShown || studyReviewBusy) return
+  const button = $('#studyReveal')
+  button.disabled = true
+  button.textContent = '读取答案…'
+  try {
+    const res = await api(`/api/study/cards/${encodeURIComponent(studyCurrent.id)}`, { timeoutMs: 8000 })
+    if (!res?.ok || !res.card) throw new Error(res?.error || '卡片不存在')
+    if (!studyCurrent || res.card.id !== studyCurrent.id) return
+    studyCurrentDetail = res.card
+    studyAnswerShown = true
+    $('#studyAnswer').textContent = res.card.answer || ''
+    const meta = $('#studyAnswerMeta')
+    meta.replaceChildren()
+    meta.append(graphVerifySpan(res.card.verificationLabel, res.card.verificationStatus))
+    const bits = [res.card.sourceTypeLabel || '知识卡片', `${res.card.subject || '未分类'} · ${res.card.lessonTitle || ''}${res.card.sectionTitle ? ' · ' + res.card.sectionTitle : ''}`]
+    if (res.card.timeLabel) bits.push(`视频 ${res.card.timeLabel}`)
+    if ((res.card.evidenceIds || []).length) bits.push(`证据 ${res.card.evidenceIds.join('、')}`)
+    if (res.card.warning) bits.push(res.card.warning)
+    meta.append(el('span', '', bits.filter(Boolean).join(' · ')))
+    button.hidden = true
+    button.textContent = '显示答案'
+    const answerBox = $('#studyAnswerBox')
+    if (answerBox) answerBox.hidden = false
+    setStudyRatingDisabled(false)
+  } catch (error) {
+    showStudyError(`读取答案失败：${error.message}`)
+    if (button) { button.disabled = false; button.textContent = '显示答案' }
+  }
+}
+
+async function submitStudyRating(rating) {
+  if (!studyCurrent || studyReviewBusy || !studyAnswerShown) return
+  studyReviewBusy = true
+  setStudyRatingDisabled(true)
+  const pauseBtn = $('#studyPauseCurrent')
+  if (pauseBtn) pauseBtn.disabled = true
+  const deleteBtn = $('#studyDeleteCurrent')
+  if (deleteBtn) deleteBtn.disabled = true
+  showStudyError('')
+  try {
+    const res = await api('/api/study/review', { method: 'POST', body: { cardId: studyCurrent.id, rating } })
+    if (!res?.ok) throw new Error(res?.error || '保存评分失败')
+    studySessionStats.reviewed += 1
+    studySessionStats.ratings[rating] = (studySessionStats.ratings[rating] || 0) + 1
+    if (res.study) {
+      studyStatus = res.study
+      renderStudyStatus(res.study)
+    }
+    studyIndex += 1
+    studyReviewBusy = false
+    renderStudyCard()
+  } catch (error) {
+    studyReviewBusy = false
+    showStudyError(error.message)
+    setStudyRatingDisabled(false)
+    if (pauseBtn) pauseBtn.disabled = false
+    if (deleteBtn) deleteBtn.disabled = false
+  }
+}
+
+function renderStudySummary(title, stats) {
+  const box = $('#studySummary')
+  if (!box) return
+  box.hidden = false
+  box.replaceChildren()
+  box.append(el('strong', '', title))
+  const r = stats.ratings || {}
+  box.append(el('p', '', `重来 ${r[1] || 0} · 困难 ${r[2] || 0} · 良好 ${r[3] || 0} · 简单 ${r[4] || 0}`))
+}
+
+function finishStudySession() {
+  const stats = { ...studySessionStats, ratings: { ...studySessionStats.ratings } }
+  studySessionActive = false
+  studyCurrent = null
+  studyCurrentDetail = null
+  studyAnswerShown = false
+  const session = $('#studySession')
+  if (session) session.hidden = true
+  const stopBtn = $('#studyStop')
+  if (stopBtn) stopBtn.hidden = true
+  renderStudySummary(`本次复习完成：共复习 ${stats.reviewed} 张`, stats)
+  const startBtn = $('#studyStart')
+  if (startBtn) startBtn.disabled = true
+  loadStudyStatus().then(() => {
+    if (startBtn && studyStatus) startBtn.disabled = Boolean(studyStatus.generate?.running) || Number(studyStatus.queueCount || 0) === 0
+  }).catch(() => {})
+}
+
+function stopStudySession() {
+  if (!studySessionActive) return
+  const stats = { ...studySessionStats, ratings: { ...studySessionStats.ratings } }
+  studySessionActive = false
+  studyCurrent = null
+  studyCurrentDetail = null
+  studyAnswerShown = false
+  const session = $('#studySession')
+  if (session) session.hidden = true
+  const stopBtn = $('#studyStop')
+  if (stopBtn) stopBtn.hidden = true
+  renderStudySummary(`已结束本次会话：已复习 ${stats.reviewed} 张`, stats)
+  loadStudyStatus()
+}
+
+async function startStudySession() {
+  if (studySessionActive) return
+  showStudyError('')
+  const startBtn = $('#studyStart')
+  if (startBtn) startBtn.disabled = true
+  try {
+    const res = await api('/api/study/due', { timeoutMs: 10000 })
+    if (!res?.ok) throw new Error(res?.error || '读取到期卡片失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    studyQueue = Array.isArray(res.cards) ? res.cards : []
+    if (!studyQueue.length) {
+      if (startBtn) startBtn.disabled = false
+      toast('现在没有到期或可学的新卡片', false)
+      const progress = $('#studyProgress')
+      if (progress) progress.textContent = '现在没有到期或可学的新卡片；可以等待下一次到期、调整每日上限或生成更多卡片。'
+      return
+    }
+    studyIndex = 0
+    studySessionStats = { reviewed: 0, ratings: { 1: 0, 2: 0, 3: 0, 4: 0 } }
+    studySessionActive = true
+    const summary = $('#studySummary')
+    if (summary) summary.hidden = true
+    renderStudyCard()
+  } catch (error) {
+    if (startBtn) startBtn.disabled = false
+    showStudyError(error.message)
+  }
+}
+
+async function pauseCurrentStudyCard() {
+  if (!studyCurrent || studyReviewBusy) return
+  try {
+    const res = await api(`/api/study/cards/${encodeURIComponent(studyCurrent.id)}/pause`, { method: 'POST', body: { paused: true } })
+    if (!res?.ok) throw new Error(res?.error || '暂停失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    toast('已暂停此卡，可在“查看暂停 / 失效卡片”中恢复')
+    studyIndex += 1
+    renderStudyCard()
+    if (studyManageOpen) loadStudyCards()
+  } catch (error) { showStudyError(error.message) }
+}
+
+async function deleteCurrentStudyCard() {
+  if (!studyCurrent || studyReviewBusy) return
+  try {
+    const res = await api(`/api/study/cards/${encodeURIComponent(studyCurrent.id)}`, { method: 'DELETE', body: {} })
+    if (!res?.ok) throw new Error(res?.error || '删除失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    toast('已标记为不再复习，并删除了这张卡片')
+    studyIndex += 1
+    renderStudyCard()
+    if (studyManageOpen) loadStudyCards()
+  } catch (error) { showStudyError(error.message) }
+}
+
+function openCurrentStudyNote() {
+  const card = studyCurrentDetail || studyCurrent
+  if (!card) return
+  openAskSource({ videoId: card.videoId, sectionIndex: Number.isInteger(card.sectionIndex) ? card.sectionIndex : null })
+}
+
+async function saveStudySettings(event) {
+  if (event) event.preventDefault()
+  const message = $('#studySettingsMessage')
+  const newPerDay = Number($('#studyNewPerDay')?.value)
+  const reviewsPerDay = Number($('#studyReviewsPerDay')?.value)
+  if (!Number.isInteger(newPerDay) || newPerDay < 0 || newPerDay > 500 || !Number.isInteger(reviewsPerDay) || reviewsPerDay < 0 || reviewsPerDay > 500) {
+    if (message) { message.textContent = '每日上限请输入 0 到 500 的整数。'; message.className = 'inline-message is-error' }
+    return
+  }
+  try {
+    const res = await api('/api/study/settings', { method: 'PATCH', body: { newPerDay, reviewsPerDay } })
+    if (!res?.ok) throw new Error(res?.error || '保存失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    if (message) { message.textContent = '每日上限已保存。'; message.className = 'inline-message is-ok' }
+    toast('每日新卡与复习上限已保存')
+  } catch (error) {
+    if (message) { message.textContent = error.message; message.className = 'inline-message is-error' }
+  }
+}
+
+async function generateStudyCards(mode) {
+  if (studyStatus?.generate?.running) return
+  showStudyError('')
+  const generateBtn = $('#studyGenerate')
+  const generateAi = $('#studyGenerateAi')
+  const progress = $('#studyProgress')
+  if (generateBtn) generateBtn.disabled = true
+  if (generateAi) generateAi.disabled = true
+  try {
+    if (mode === 'local') {
+      if (progress) progress.textContent = '正在从笔记生成复习卡片（使用已有复习题与已核验知识点，不调用模型）…'
+      const res = await api('/api/study/cards/generate', { method: 'POST', body: { mode: 'local' } })
+      if (!res?.ok) throw new Error(res?.error || '生成卡片失败')
+      if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+      const r = res.result || {}
+      const msg = `已生成 ${r.created || 0} 张，更新 ${r.updated || 0} 张${r.skipped ? `，跳过 ${r.skipped} 个无依据候选`: ''}`
+      if (progress) progress.textContent = msg
+      toast(msg)
+      if (studyManageOpen) loadStudyCards()
+    } else {
+      if (progress) progress.textContent = '正在准备 AI 补充题目…'
+      const res = await api('/api/study/cards/generate', { method: 'POST', body: { mode: 'ai' } })
+      if (!res?.ok) throw new Error(res?.error || '无法开始生成 AI 题目')
+      studyGenerateWasRunning = true
+      if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+      await loadStudyStatus()
+      if (studyManageOpen) loadStudyCards()
+    }
+  } catch (error) {
+    showStudyError(error.message)
+    if (progress) progress.textContent = `生成失败：${error.message}`
+  } finally {
+    const running = Boolean(studyStatus?.generate?.running)
+    if (generateBtn) generateBtn.disabled = running
+    if (generateAi) generateAi.disabled = running
+  }
+}
+
+function renderStudyCardsList(cards) {
+  const list = $('#studyCardsList')
+  if (!list) return
+  list.replaceChildren()
+  if (!cards.length) {
+    list.append(el('p', 'graph-detail-empty', '没有暂停或来源失效的卡片。'))
+    return
+  }
+  for (const card of cards) {
+    const item = el('div', 'study-card-item')
+    item.append(el('p', '', card.question))
+    const bits = [card.paused ? '已暂停' : '', card.expired ? `来源失效：${card.expiredReason || '原笔记不可用'}` : '', card.verificationLabel || '尚未核验', `${card.subject || '未分类'} · ${card.lessonTitle || ''}${card.sectionTitle ? ' · ' + card.sectionTitle : ''}`]
+    item.append(el('p', 'graph-source-meta', bits.filter(Boolean).join(' · ')))
+    const actions = el('div', 'graph-inline-actions')
+    if (card.paused && !card.expired) {
+      const resume = el('button', 'graph-mini-button', '恢复复习')
+      resume.type = 'button'
+      resume.addEventListener('click', () => resumeStudyCard(card.id))
+      actions.append(resume)
+    }
+    const del = el('button', 'graph-mini-button is-ignore', '删除卡片')
+    del.type = 'button'
+    del.addEventListener('click', () => deleteStudyCardById(card.id))
+    actions.append(del)
+    item.append(actions)
+    list.append(item)
+  }
+}
+
+async function loadStudyCards() {
+  try {
+    const res = await api('/api/study/cards?filter=inactive&limit=200', { timeoutMs: 8000 })
+    if (!res?.ok) throw new Error(res?.error || '读取卡片失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    renderStudyCardsList(res.cards || [])
+  } catch (error) { showStudyError(error.message) }
+}
+
+async function resumeStudyCard(id) {
+  try {
+    const res = await api(`/api/study/cards/${encodeURIComponent(id)}/pause`, { method: 'POST', body: { paused: false } })
+    if (!res?.ok) throw new Error(res?.error || '恢复失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    toast('已恢复这张卡片')
+    loadStudyCards()
+  } catch (error) { showStudyError(error.message) }
+}
+
+async function deleteStudyCardById(id) {
+  try {
+    const res = await api(`/api/study/cards/${encodeURIComponent(id)}`, { method: 'DELETE', body: {} })
+    if (!res?.ok) throw new Error(res?.error || '删除失败')
+    if (res.study) { studyStatus = res.study; renderStudyStatus(res.study) }
+    toast('已删除这张卡片')
+    loadStudyCards()
+  } catch (error) { showStudyError(error.message) }
+}
+
+function toggleStudyManage() {
+  studyManageOpen = !studyManageOpen
+  const box = $('#studyCards')
+  if (box) box.hidden = !studyManageOpen
+  if (studyManageOpen) loadStudyCards()
+}
+
 function bind() {
   $('#enabledToggle').addEventListener('change', toggleEnabled)
   $('#settingsButton').addEventListener('click', openSettings)
@@ -2099,6 +2556,33 @@ function bind() {
   if (graphBuild) graphBuild.addEventListener('click', buildGraphNow)
   const graphReset = $('#graphReset')
   if (graphReset) graphReset.addEventListener('click', () => { const input = $('#graphSearchInput'); if (input) input.value = ''; loadGraphOverview('') })
+  const studyStart = $('#studyStart')
+  if (studyStart) studyStart.addEventListener('click', startStudySession)
+  const studyStop = $('#studyStop')
+  if (studyStop) studyStop.addEventListener('click', stopStudySession)
+  const studyRefresh = $('#studyRefresh')
+  if (studyRefresh) studyRefresh.addEventListener('click', () => { loadStudyStatus(); if (studyManageOpen) loadStudyCards() })
+  const studyManage = $('#studyManage')
+  if (studyManage) studyManage.addEventListener('click', toggleStudyManage)
+  const studySettingsForm = $('#studySettingsForm')
+  if (studySettingsForm) studySettingsForm.addEventListener('submit', saveStudySettings)
+  const studyGenerate = $('#studyGenerate')
+  if (studyGenerate) studyGenerate.addEventListener('click', () => generateStudyCards('local'))
+  const studyGenerateAi = $('#studyGenerateAi')
+  if (studyGenerateAi) studyGenerateAi.addEventListener('click', () => generateStudyCards('ai'))
+  const studyReveal = $('#studyReveal')
+  if (studyReveal) studyReveal.addEventListener('click', revealStudyAnswer)
+  const studyPauseCurrent = $('#studyPauseCurrent')
+  if (studyPauseCurrent) studyPauseCurrent.addEventListener('click', pauseCurrentStudyCard)
+  const studyDeleteCurrent = $('#studyDeleteCurrent')
+  if (studyDeleteCurrent) studyDeleteCurrent.addEventListener('click', deleteCurrentStudyCard)
+  const studyOpenNote = $('#studyOpenNote')
+  if (studyOpenNote) studyOpenNote.addEventListener('click', openCurrentStudyNote)
+  const studyCardsRefresh = $('#studyCardsRefresh')
+  if (studyCardsRefresh) studyCardsRefresh.addEventListener('click', loadStudyCards)
+  for (const button of document.querySelectorAll('.study-rate')) {
+    button.addEventListener('click', () => submitStudyRating(Number(button.dataset.rating)))
+  }
   document.addEventListener('visibilitychange', resumeSync)
   window.addEventListener('focus', resumeSync)
   window.addEventListener('online', resumeSync)
