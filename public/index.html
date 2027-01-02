@@ -256,6 +256,29 @@
 
         <section class="setting-section">
           <div class="setting-title">
+            <h3>本地画面语义解读（VLM）</h3>
+            <span id="vlmState" class="save-state">未启用</span>
+          </div>
+          <p id="vlmHint" class="setting-help">可选：通过本机回环地址上的 OpenAI 兼容视觉接口（如本机运行的 Ollama / LM Studio）理解关键帧中的图表、公式、代码结构和流程关系。默认关闭；视频帧只发送到本机配置的回环地址，不发送给云端文本模型；服务不可用或失败时继续使用画面文字与其他证据。</p>
+          <div class="field-grid">
+            <label class="field wide" for="vlmBaseUrl"><span>本地服务地址（仅允许回环地址）</span><input id="vlmBaseUrl" name="vlmBaseUrl" type="url" autocomplete="off" placeholder="http://127.0.0.1:11434/v1"></label>
+            <label class="field" for="vlmModel"><span>本地 VLM 模型名</span><input id="vlmModel" name="vlmModel" type="text" autocomplete="off" placeholder="例如 llava:7b / qwen2.5vl"></label>
+            <label class="field" for="vlmTimeoutMs"><span>单帧超时（毫秒）</span><input id="vlmTimeoutMs" name="vlmTimeoutMs" type="number" min="1000" max="300000" step="1000" value="60000"></label>
+            <label class="field" for="vlmMaxFrames"><span>每课最多解读帧数</span><input id="vlmMaxFrames" name="vlmMaxFrames" type="number" min="1" max="12" step="1" value="6"></label>
+          </div>
+          <label class="check-field" for="vlmEnabled">
+            <input id="vlmEnabled" type="checkbox">
+            <span>启用本地 VLM 画面解读</span>
+          </label>
+          <div class="inline-actions">
+            <button id="testVlm" class="button secondary small" type="button">测试连接</button>
+            <button id="saveVlm" class="button primary small" type="button">保存本地 VLM 配置</button>
+            <span id="vlmMessage" class="inline-message" role="status"></span>
+          </div>
+        </section>
+
+        <section class="setting-section">
+          <div class="setting-title">
             <h3>证据核验</h3>
             <span id="verificationState" class="save-state"></span>
           </div>

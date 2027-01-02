@@ -1,6 +1,6 @@
 import { chooseSummaryTarget, lessonDisplayTitle } from './summary-select.js'
 import { parseRichText } from './rich-text.js'
-import { cleanCoverageNote, frameEvidenceLabel } from './coverage-view.js'
+import { cleanCoverageNote, frameEvidenceLabel, vlmEvidenceLabel } from './coverage-view.js'
 import { pointVerificationFlag, verificationView } from './verification-view.js'
 
 const $ = (selector) => document.querySelector(selector)
@@ -662,6 +662,12 @@ function renderProgress(job) {
       if (progress.frameReason && ['failed', 'unavailable', 'skipped'].includes(progress.frameStatus)) frameChip.title = progress.frameReason
       chips.append(frameChip)
     }
+    const vlmChipText = vlmEvidenceLabel({ count: counts.vlm || 0, status: progress.vlmStatus, range: progress.vlmRange })
+    if (vlmChipText) {
+      const vlmChip = el('span', 'evidence-chip', vlmChipText)
+      if (progress.vlmReason && ['failed', 'unavailable', 'empty'].includes(progress.vlmStatus)) vlmChip.title = progress.vlmReason
+      chips.append(vlmChip)
+    }
     add('弹幕', counts.danmaku || 0)
     add('评论', counts.comments || 0)
     if (progress.transcriptSource === 'local-asr') chips.append(el('span', 'evidence-chip', '自动识别可能有少量误差'))
@@ -962,6 +968,40 @@ function syncSettingsForm() {
     verificationMessage.textContent = ''
     verificationMessage.className = 'inline-message'
   }
+  const lv = appState.localVlm || {}
+  const vlmEnabled = $('#vlmEnabled')
+  if (vlmEnabled) vlmEnabled.checked = Boolean(lv.enabled)
+  const vlmBaseUrl = $('#vlmBaseUrl')
+  if (vlmBaseUrl && document.activeElement !== vlmBaseUrl) vlmBaseUrl.value = lv.baseUrl || 'http://127.0.0.1:11434/v1'
+  const vlmModel = $('#vlmModel')
+  if (vlmModel && document.activeElement !== vlmModel) vlmModel.value = lv.model || ''
+  const vlmTimeout = $('#vlmTimeoutMs')
+  if (vlmTimeout && document.activeElement !== vlmTimeout) vlmTimeout.value = String(lv.timeoutMs || 60000)
+  const vlmMax = $('#vlmMaxFrames')
+  if (vlmMax && document.activeElement !== vlmMax) vlmMax.value = String(lv.maxFrames || 6)
+  const vlmState = $('#vlmState')
+  if (vlmState) {
+    const status = lv.status || 'disabled'
+    if (status === 'unconfigured') vlmState.textContent = '未配置模型'
+    else if (status === 'unavailable') vlmState.textContent = '不可用'
+    else if (status === 'ok') vlmState.textContent = '本地可用' + (lv.lastFrames ? ` · 上次 ${lv.lastFrames} 帧` : '')
+    else if (status === 'configured') vlmState.textContent = '已配置'
+    else vlmState.textContent = '未启用'
+    vlmState.title = lv.reason || ''
+  }
+  const vlmHint = $('#vlmHint')
+  if (vlmHint) {
+    if (lv.status === 'unavailable') vlmHint.textContent = `本地 VLM 当前不可用：${lv.reason || '请检查本机服务是否已启动、模型名和地址是否正确'}。画面解读失败不会阻断笔记，仍会使用画面文字与其他证据。`
+    else if (lv.status === 'unconfigured') vlmHint.textContent = '已开启本地 VLM，但还没有填写模型名；请填写本机已启动服务的模型名并保存。默认关闭，不会自动下载模型。'
+    else if (lv.status === 'configured') vlmHint.textContent = '本地 VLM 已配置但尚未验证；可点击“测试连接”，或等下一节课程处理时自动尝试。视频帧只会发送到这个回环地址。'
+    else if (lv.status === 'ok') vlmHint.textContent = '本地 VLM 可用。它会解读关键帧中的图表、公式、代码结构和流程关系，结果作为独立证据“画面解读”（AI 可能出错），不会覆盖画面文字。'
+    else vlmHint.textContent = '可选：通过本机回环地址上的 OpenAI 兼容视觉接口（如本机运行的 Ollama / LM Studio）理解关键帧中的图表、公式、代码结构和流程关系。默认关闭；视频帧只发送到本机配置的回环地址，不发送给云端文本模型；服务不可用或失败时继续使用画面文字与其他证据。'
+  }
+  const vlmMessage = $('#vlmMessage')
+  if (vlmMessage) {
+    vlmMessage.textContent = ''
+    vlmMessage.className = 'inline-message'
+  }
 }
 
 function openSettings() {
@@ -1148,6 +1188,78 @@ async function saveVerification() {
   }
 }
 
+function vlmFormBody() {
+  return {
+    enabled: Boolean($('#vlmEnabled').checked),
+    baseUrl: String($('#vlmBaseUrl').value || '').trim(),
+    model: String($('#vlmModel').value || '').trim(),
+    timeoutMs: Number($('#vlmTimeoutMs').value),
+    maxFrames: Number($('#vlmMaxFrames').value),
+  }
+}
+
+async function saveVlm() {
+  const button = $('#saveVlm')
+  const message = $('#vlmMessage')
+  if (!button || !message) return
+  const body = vlmFormBody()
+  if (!Number.isInteger(body.timeoutMs) || body.timeoutMs < 1000 || body.timeoutMs > 300000) {
+    message.textContent = '单帧超时请输入 1000 到 300000 之间的整数毫秒。'
+    message.className = 'inline-message is-error'
+    return
+  }
+  if (!Number.isInteger(body.maxFrames) || body.maxFrames < 1 || body.maxFrames > 12) {
+    message.textContent = '每课最多解读帧数请输入 1 到 12 之间的整数。'
+    message.className = 'inline-message is-error'
+    return
+  }
+  setBusy(button, true, '正在保存…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const next = await api('/api/local-vlm', { method: 'PUT', body })
+    acceptState(next)
+    syncSettingsForm()
+    const text = body.enabled ? '本地 VLM 配置已保存；地址仅允许回环地址。' : '本地 VLM 已关闭。'
+    message.textContent = text
+    message.classList.add('is-ok')
+    toast(text)
+  } catch (error) {
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
+async function testVlm() {
+  const button = $('#testVlm')
+  const message = $('#vlmMessage')
+  if (!button || !message) return
+  const body = vlmFormBody()
+  setBusy(button, true, '正在测试…')
+  message.textContent = ''
+  message.className = 'inline-message'
+  try {
+    const result = await api('/api/local-vlm/test', { method: 'POST', body: { baseUrl: body.baseUrl, model: body.model, timeoutMs: body.timeoutMs } })
+    const state = await api('/api/state')
+    acceptState(state)
+    syncSettingsForm()
+    message.textContent = result.message || '本地 VLM 连接成功'
+    message.classList.add('is-ok')
+  } catch (error) {
+    try {
+      const state = await api('/api/state')
+      acceptState(state)
+      syncSettingsForm()
+    } catch { /* ignore refresh errors */ }
+    message.textContent = error.message
+    message.classList.add('is-error')
+  } finally {
+    setBusy(button, false)
+  }
+}
+
 async function saveAdvanced() {
   const button = $('#saveAdvanced')
   const message = $('#advancedMessage')
@@ -1251,6 +1363,8 @@ function bind() {
   $('#testProvider').addEventListener('click', testProviderConnection)
   $('#saveAdvanced').addEventListener('click', saveAdvanced)
   $('#saveVision').addEventListener('click', saveVision)
+  $('#saveVlm').addEventListener('click', saveVlm)
+  $('#testVlm').addEventListener('click', testVlm)
   $('#saveVerification').addEventListener('click', saveVerification)
   $('#shutdownButton').addEventListener('click', shutdown)
   $('#cancelDelete').addEventListener('click', () => { if (!deleteBusy) $('#deleteDialog').close() })

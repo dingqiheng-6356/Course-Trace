@@ -342,3 +342,5 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
 .claim-flag.is-warn { color: var(--amber); background: var(--amber-soft); }
 .claim-flag.is-error { color: var(--red); background: var(--red-soft); }
 .claim-flag.is-info { color: #1f5f8b; background: var(--blue-soft); }
+
+.field input[type="number"] { max-width: 100%; }

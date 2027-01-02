@@ -138,6 +138,8 @@ try {
   if (!visionControl.present || !visionControl.status) throw new Error('设置对话框缺少视频画面理解开关')
   const verificationControl = await evaluate(`({ present: Boolean(document.querySelector('#verificationToggle')), status: document.querySelector('#verificationState')?.textContent || '', label: document.querySelector('label[for="verificationToggle"]')?.innerText || '' })`)
   if (!verificationControl.present || !verificationControl.status) throw new Error('设置对话框缺少证据核验开关')
+  const vlmControl = await evaluate(`({ present: Boolean(document.querySelector('#vlmEnabled')), status: document.querySelector('#vlmState')?.textContent || '', baseUrl: document.querySelector('#vlmBaseUrl')?.value || '', model: document.querySelector('#vlmModel')?.value || '', timeout: document.querySelector('#vlmTimeoutMs')?.value || '', maxFrames: document.querySelector('#vlmMaxFrames')?.value || '' })`)
+  if (!vlmControl.present || !vlmControl.status) throw new Error('设置对话框缺少本地 VLM 配置')
   await evaluate(`document.querySelector('#closeSettings').click()`)
   const coverageText = await evaluate(`document.querySelector('#noteCoverage')?.textContent || ''`)
   const verificationText = await evaluate(`document.querySelector('#noteVerification')?.innerText || ''`)
@@ -175,7 +177,7 @@ try {
   if (fallbackNow.requests > 25) throw new Error('SSE 不可用时页面补拉过于频繁，可能形成请求风暴：' + fallbackNow.requests)
   if (exceptions.some((item) => /CourseTrace 状态渲染失败/.test(item))) throw new Error('强制回退刷新时出现页面脚本异常')
   if (exceptions.length) throw new Error('页面有脚本异常：' + exceptions.join('; '))
-  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, coverageText, verificationText, claimFlags, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
+  console.log(JSON.stringify({ ok: true, ...initial, visionControl, verificationControl, vlmControl, coverageText, verificationText, claimFlags, sectionOpenPersists: true, intervalChange: true, switch: true, manualPoll: true, settingsDialog: true, silentSseRecovery: fallbackNow }, null, 2))
 } finally {
   try { ws?.close() } catch { /* ignore */ }
   try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch { /* ignore */ }

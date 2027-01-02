@@ -575,6 +575,29 @@ def frame_coverage_row(c):
     return ["画面内容", label, detail]
 
 
+def vlm_coverage_row(c):
+    if "vlmStatus" not in c:
+        return None
+    code = str(c.get("vlmStatus") or "")
+    if code == "available":
+        detail = f"{c.get('vlmItems', 0)} 处"
+        rng = c.get("vlmRange") or {}
+        if rng.get("fromMs") is not None and rng.get("toMs") is not None:
+            detail += f" · {fmt_hms(rng.get('fromMs'))}–{fmt_hms(rng.get('toMs'))}"
+        return ["画面解读（AI）", "已取得", detail]
+    labels = {
+        "failed": ("调用失败", "未计入"),
+        "unavailable": ("不可用", "未计入"),
+        "empty": ("无有效输出", "0 处"),
+        "disabled": ("未启用", "—"),
+        "unconfigured": ("未配置", "—"),
+        "skipped": ("未采集", "—"),
+        "not_collected": ("未采集", "—"),
+    }
+    label, detail = labels.get(code, ("未采集", "—"))
+    return ["画面解读（AI）", label, detail]
+
+
 def coverage_table(doc, coverage):
     c = coverage or {}
     rows = [
@@ -583,6 +606,9 @@ def coverage_table(doc, coverage):
     frame_row = frame_coverage_row(c)
     if frame_row:
         rows.append(frame_row)
+    vlm_row = vlm_coverage_row(c)
+    if vlm_row:
+        rows.append(vlm_row)
     rows.extend([
         ["视频简介", "可用" if c.get("descriptionAvailable") else "未取得或过短", "来自视频信息"],
         ["弹幕", "已取得" if c.get("danmakuAvailable") else "接口不可用", f"{c.get('danmakuItems', 0)} 条"],
@@ -647,7 +673,10 @@ def render_video(doc, data):
     frame_hint = ""
     if (data.get("coverage") or {}).get("frameAvailable"):
         frame_hint = "；标注为“画面”的引用来自视频画面中的文字提取，可能存在识别误差，不等同于讲师原话"
-    para(doc, "说明：本笔记根据课程讲解整理，并附上结合视频知识点的拓展。自动识别可能有少量误差；拓展是额外的学习帮助，不代表讲师原话" + frame_hint + "。", size=8.5, color=MUTED)
+    vlm_hint = ""
+    if (data.get("coverage") or {}).get("vlmAvailable"):
+        vlm_hint = "；标注为“画面解读”的引用来自本地 VLM 的 AI 画面语义解读，可能有误，不等同于讲师原话或确定事实，文字内容以“画面”文字为准"
+    para(doc, "说明：本笔记根据课程讲解整理，并附上结合视频知识点的拓展。自动识别可能有少量误差；拓展是额外的学习帮助，不代表讲师原话" + frame_hint + vlm_hint + "。", size=8.5, color=MUTED)
 
 
 def render_section(doc, data):
@@ -673,7 +702,8 @@ def render_section(doc, data):
     if coverage.get("note"):
         doc.add_heading("资料覆盖", level=2)
         para(doc, coverage["note"], size=9, color=MUTED, italic=True)
-    para(doc, "说明：正文先概括视频讲解；“补充”和“拓展讲解”是明确标注的延伸，不代表讲师原话；拓展会点明它结合的视频知识点，并按内容选择最自然的讲法。", size=8.5, color=MUTED)
+    vlm_hint = "；标注为“画面解读”的引用来自本地 VLM 的 AI 画面解读，可能有误，不等同于讲师原话或确定事实" if coverage.get("vlmAvailable") else ""
+    para(doc, "说明：正文先概括视频讲解；“补充”和“拓展讲解”是明确标注的延伸，不代表讲师原话；拓展会点明它结合的视频知识点，并按内容选择最自然的讲法" + vlm_hint + "。", size=8.5, color=MUTED)
 
 
 def render_handbook(doc, data):

@@ -24,6 +24,24 @@ export function frameEvidenceLabel({ count = 0, status = '', range = null } = {}
   return null
 }
 
+export function vlmEvidenceLabel({ count = 0, status = '', range = null } = {}) {
+  const n = Number(count) || 0
+  if (n > 0 || status === 'available') {
+    let label = `画面解读 ${n}`
+    if (range && Number.isFinite(Number(range.fromMs)) && Number.isFinite(Number(range.toMs))) {
+      label += ` · ${formatHms(range.fromMs)}–${formatHms(range.toMs)}`
+    }
+    return label
+  }
+  if (status === 'disabled') return '画面解读 未启用'
+  if (status === 'unconfigured') return '画面解读 未配置'
+  if (status === 'unavailable') return '画面解读 不可用'
+  if (status === 'failed') return '画面解读 失败'
+  if (status === 'empty') return '画面解读 无有效输出'
+  if (status === 'skipped') return '画面解读 未采集'
+  return null
+}
+
 export function cleanCoverageNote(text) {
   return String(text || '')
     .replace(/本地语音转写|语音转写|机器转写|自动转写|转写/g, '课程讲解')
